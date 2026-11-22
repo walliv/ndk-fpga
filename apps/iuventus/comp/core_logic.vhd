@@ -2462,6 +2462,7 @@ begin
 
             -- Build knob USR_DATA_CHECK (app_conf.tcl); only the TEST architecture reads it.
             DATA_CHECK => USR_DATA_CHECK,
+            LAT_HIST_EN => USR_LAT_HIST,
 
             HBM_ADDR_WIDTH => HBM_ADDR_WIDTH,
             HBM_DATA_WIDTH => HBM_DATA_WIDTH,

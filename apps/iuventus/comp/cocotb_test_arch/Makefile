@@ -38,7 +38,7 @@ DEBUG_ENABLE ?= false
 NETCOPE_TEMP ?= $(CURDIR)/netcope_tmp/
 export NETCOPE_TEMP
 
-.PHONY: all devtree test test-data-check clean_devtree
+.PHONY: all devtree test test-data-check test-lat-hist clean_devtree
 
 all: test
 
@@ -61,6 +61,11 @@ DC_GENERICS := -g NUM_QUEUES=4 -g PCIE_ENDPOINTS=2 -g DMA_STREAMS=2 -g DMA_MFB_R
 test-data-check: devtree
 	NUM_QUEUES=4 PCIE_ENDPOINTS=2 DATA_CHECK=1 COCOTB_TEST_MODULES=cocotb_data_check \
 		NVC_ELAB_ARGS="$(DC_GENERICS)" $(MAKE) "SYNTHFILES=$(OFM_PATH)/build/targets/comp_vivado.tcl" nvc-sim
+
+# The latency-histogram bench (cocotb_lat_hist.py): USER_CORE with LAT_HIST_EN, as an S5H image builds it.
+test-lat-hist: devtree
+	LAT_HIST_EN=1 COCOTB_TEST_MODULES=cocotb_lat_hist \
+		NVC_ELAB_ARGS="-g LAT_HIST_EN=true" $(MAKE) "SYNTHFILES=$(OFM_PATH)/build/targets/comp_vivado.tcl" nvc-sim
 
 $(WAVEFORM_FILE): all
 
