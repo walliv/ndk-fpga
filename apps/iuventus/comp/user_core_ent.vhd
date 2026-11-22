@@ -45,6 +45,10 @@ entity USER_CORE is
         HBM_ID_WIDTH   : natural := 6;
         HBM_LEN_WIDTH  : natural := 4;
 
+        -- TEST architecture only: give the read-latency DATA_LOGGER its histogram, which the latency
+        -- percentiles (calam_graph's hist field) are computed from.
+        LAT_HIST_EN : boolean := false;
+
         FPGA_ID_WIDTH : integer := 16;
         DEVICE        : string  := "ULTRASCALE"
     );

@@ -55,6 +55,13 @@ if { [info exist env(USR_DATA_CHECK)] && [string is true -strict $env(USR_DATA_C
     set USR_DATA_CHECK true
 }
 
+# Build the TEST user core's read-latency histogram (USER_CORE's LAT_HIST_EN generic); without it
+# the latency meter reports min/avg/max only and no percentiles.
+set USR_LAT_HIST false
+if { [info exist env(USR_LAT_HIST)] && $env(USR_LAT_HIST) != 0 } {
+    set USR_LAT_HIST true
+}
+
 # ------------------------------------------------------------------------------
 # Constant parameters (do not change)
 # ------------------------------------------------------------------------------
@@ -107,3 +114,4 @@ VhdlPkgBool PCIE_CORE_DEBUG_ENABLE  $PCIE_DEBUG_ENABLE
 VhdlPkgBool PCIE_CTRL_DEBUG_ENABLE  $PCIE_DEBUG_ENABLE
 VhdlPkgBool CQ_SINK                 $CQ_SINK
 VhdlPkgBool USR_DATA_CHECK          $USR_DATA_CHECK
+VhdlPkgBool USR_LAT_HIST            $USR_LAT_HIST

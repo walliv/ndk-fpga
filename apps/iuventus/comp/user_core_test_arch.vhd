@@ -17,7 +17,6 @@ architecture TEST of USER_CORE is
     -- MFB_GENERATOR_MI32 needs more than one block per region, each dividing its 384-bit header, so
     -- the generator and the reconfigurator behind it split every DMA block into this many.
     constant GEN_BLOCK_SPLIT    : natural := 4;
-    constant DLOGGER_HIST_EN    : boolean := FALSE;
     -- At NUM_QUEUES = 1, QID_W is 1 bit but every QID signal below is forced to 0, so the design
     -- behaves as a single-queue one.
     constant QID_W              : natural := maximum(1, log2(NUM_QUEUES));
@@ -1476,7 +1475,7 @@ begin
         MIN_EN  => (others => TRUE),
         MAX_EN  => (others => TRUE),
         SUM_EN  => (others => TRUE),
-        HIST_EN => (others => DLOGGER_HIST_EN),
+        HIST_EN => (others => LAT_HIST_EN),
 
         SUM_EXTRA_WIDTH => (others => 16),
         HIST_BOX_CNT    => (others => HIST_BOX_CNT),
