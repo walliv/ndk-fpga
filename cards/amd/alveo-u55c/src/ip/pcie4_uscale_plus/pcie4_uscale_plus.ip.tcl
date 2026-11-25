@@ -140,6 +140,8 @@ if {$PARAMS(DMA_TYPE) == 6} {
 # iuventus_sizing_pkg.vhd, or address masking truncates. Data apertures are 64-bit and take two
 # slots each; 32-bit would force 2 GiB below 4 GiB.
 if {$PARAMS(DMA_TYPE) == 5} {
+    # Each endpoint's SQ/CQ BAR holds only its own NUM_QUEUES(4)/PCIE_ENDPOINTS queue pages of 4 KiB.
+    set QUEUE_BAR_KIB [expr {16 / $PARAMS(PCIE_ENDPOINTS)}]
     # Endpoint 0 keeps c020; endpoint 1's PF1 (its own data function) gets a distinct ID so the
     # two peer BARs never look like the same device to anything enumerating both endpoints.
     if {$endpoint_idx == 1} {
@@ -153,11 +155,11 @@ if {$PARAMS(DMA_TYPE) == 5} {
         CONFIG.copy_pf0 {false} \
         CONFIG.PF1_DEVICE_ID [subst $PF1_DEVICE_ID] \
         CONFIG.PF1_SUBSYSTEM_ID [subst $PF1_DEVICE_ID] \
-        CONFIG.pf1_bar0_size {16} \
+        CONFIG.pf1_bar0_size [subst $QUEUE_BAR_KIB] \
         CONFIG.pf1_bar0_64bit {false} \
         CONFIG.pf1_bar0_scale {Kilobytes} \
         CONFIG.pf1_bar1_enabled {true} \
-        CONFIG.pf1_bar1_size {16} \
+        CONFIG.pf1_bar1_size [subst $QUEUE_BAR_KIB] \
         CONFIG.pf1_bar1_64bit {false} \
         CONFIG.pf1_bar1_scale {Kilobytes} \
         CONFIG.pf1_bar2_enabled {true} \
