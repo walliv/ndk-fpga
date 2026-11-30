@@ -2105,6 +2105,9 @@ begin
             -- a catch-up drain beyond the HBM's mixed-traffic budget.
             WRBUFF_SUBSTRIPE => true,
 
+            LOOPBACK_EN      => DMA_LOOPBACK,
+            LOOPBACK_LATENCY => 0,
+
             -- Streams feeding this one DMA instance: queue/endpoint plumbing only (see
             -- DMA_IUVENTUS's own PCIE_ENDPOINTS generic comment).
             PCIE_ENDPOINTS => DMA_STREAMS,
