@@ -62,6 +62,13 @@ if { [info exist env(USR_LAT_HIST)] && $env(USR_LAT_HIST) != 0 } {
     set USR_LAT_HIST true
 }
 
+# Measurement only: DMA_IUVENTUS's drive-less loopback (LOOPBACK_EN), a fake drive per queue in the
+# card answers every command and no doorbell leaves on PCIe.
+set DMA_LOOPBACK false
+if { [info exist env(DMA_LOOPBACK)] && $env(DMA_LOOPBACK) != 0 } {
+    set DMA_LOOPBACK true
+}
+
 # ------------------------------------------------------------------------------
 # Constant parameters (do not change)
 # ------------------------------------------------------------------------------
@@ -115,3 +122,4 @@ VhdlPkgBool PCIE_CTRL_DEBUG_ENABLE  $PCIE_DEBUG_ENABLE
 VhdlPkgBool CQ_SINK                 $CQ_SINK
 VhdlPkgBool USR_DATA_CHECK          $USR_DATA_CHECK
 VhdlPkgBool USR_LAT_HIST            $USR_LAT_HIST
+VhdlPkgBool DMA_LOOPBACK            $DMA_LOOPBACK

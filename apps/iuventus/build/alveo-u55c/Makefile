@@ -22,6 +22,8 @@ USR_CORE_ARCH?=TEST
 export USR_DATA_CHECK?=0
 # 1 builds the TEST core's read-latency histogram (percentiles), e.g. `make USR_LAT_HIST=1`.
 export USR_LAT_HIST?=0
+# 1 builds the DMA's drive-less loopback (measurement image only), e.g. `make DMA_LOOPBACK=1`.
+export DMA_LOOPBACK?=0
 
 USER_ENV?=
 
