@@ -794,12 +794,12 @@ PROF_ELAPSED_REG = 0x158
 PROF_SIZES = [(7, "4K"), (31, "16K"), (255, "128K")]
 
 
-def _profile_sample_faults(mode, iops, elapsed, classified, delta, commands):
+def _profile_sample_faults(iops, elapsed, classified, delta, commands):
     """Self-contradictions that make one profile point unusable, as a list of reasons.
 
     These are checks against the RTL, not thresholds: OP_PROF sets at most one bit per cycle, so
-    classified can never exceed elapsed, every accepted write sets DATA_WAIT for at least one
-    cycle, and every completed command occupies at least one classified cycle."""
+    classified can never exceed elapsed, and every completed command occupies at least one
+    classified cycle."""
     faults = []
     if elapsed <= 0:
         faults.append("TOTAL_CYCLES did not advance: no window to score against")
@@ -813,9 +813,6 @@ def _profile_sample_faults(mode, iops, elapsed, classified, delta, commands):
     if iops <= 0:
         faults.append("no completions in the window: nothing was profiled")
     else:
-        if mode == "wr" and delta["DATA_WAIT"] == 0:
-            faults.append("write point with IOPS=%d but DATA_WAIT=0: no write was accepted "
-                          "while these counters ran" % iops)
         if classified < commands:
             faults.append("classified %d cycles < %d commands completed: at least one classified "
                           "cycle per command is structural, so the counters missed the traffic"
@@ -899,7 +896,7 @@ def run_stall_profile(test, queues: int, settle_seconds: float = 3.0, results_fi
                 # Commands the core completed inside this very window, from the window's own
                 # length -- a host sleep is never the divisor.
                 commands = iops * elapsed * test.clk_period
-                faults = _profile_sample_faults(mode, iops, elapsed, classified, delta, commands)
+                faults = _profile_sample_faults(iops, elapsed, classified, delta, commands)
                 pct = {k: round(100.0 * v / elapsed, 1) if elapsed > 0 else 0.0
                        for k, v in delta.items()}
                 idle_pct = round(100.0 * (elapsed - classified) / elapsed, 1) if elapsed > 0 else 0.0

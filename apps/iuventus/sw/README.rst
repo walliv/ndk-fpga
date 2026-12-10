@@ -110,9 +110,9 @@ the read allocator, ``ALLOC_WR`` (``0x170``) a write blocked on the write alloca
 ``ALLOC_RD_PEND`` (``0x178``) an accepted read parked waiting on the read allocator. See the DMA
 core's own documentation for what each class means internally.
 
-``DATA_WAIT`` is reachable only on the write path, so a read-only workload must show it at zero --
-a write point reporting IOPS with ``DATA_WAIT`` at zero is flagged and printed as ``!! REJECTED``
-(``valid: false`` in the JSON) rather than reported as a profile.
+``DATA_WAIT`` is reachable only on the write path, so a read-only workload must show it at zero. It
+counts cycles in which nothing but the data of already accepted writes is awaited, so a saturated
+write point, which always has another request pending, can show it near zero.
 
 GROUP BY
 ========
