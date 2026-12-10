@@ -156,10 +156,10 @@ architecture FULL of CORE_LOGIC is
 
     constant HBM_EP_PORTS : natural := work.iuventus_sizing_pkg.HBM_EP_PORTS;
 
-    -- Index = ep*HBM_EP_PORTS + slot: slots 0-3 WRBUFF, 4-5 RDBUFF, one pseudo-channel each. The DMA
-    -- keeps to the contiguous 18-29 (X4Y0-X6Y0), leaving 0-17 to USER_CORE; endpoint 0's WRBUFF stays
-    -- within X5Y0 (ports 20-24).
-    constant HBM_DMA_PORT : n_array_t(0 to 11) := (20, 21, 22, 23, 18, 19, 24, 25, 26, 27, 28, 29);
+    -- Index = ep*HBM_EP_PORTS + slot: slots 0-3 WRBUFF, 4-7 RDBUFF, one pseudo-channel each. The DMA
+    -- keeps to the contiguous 14-29 (X3Y0-X6Y0), leaving 0-13 to USER_CORE; endpoint 0's WRBUFF stays
+    -- within X5Y0 (ports 20-23).
+    constant HBM_DMA_PORT : n_array_t(0 to 15) := (20, 21, 22, 23, 16, 17, 18, 19, 24, 25, 26, 27, 28, 29, 14, 15);
 
     -- USER_CORE's own port, on DMA_CLK, in X0Y0 under the user-core pblock.
     constant HBM_USER_PORT        : natural := 0;
@@ -2099,9 +2099,9 @@ begin
             -- Hold each endpoint's WRBUFF drain AR issue while its ingest FIFO fills.
             DRAIN_HOLD_EN => true,
 
-            -- WRBUFF over four pseudo-channels per endpoint, so the fill never shares a bus with
-            -- a catch-up drain beyond the HBM's mixed-traffic budget.
-            WRBUFF_SUBSTRIPE => true,
+            -- WRBUFF and RDBUFF over four pseudo-channels each per endpoint: fill and drain together
+            -- need more than two can carry.
+            HBM_SUBSTRIPE => true,
 
             LOOPBACK_EN      => DMA_LOOPBACK,
             LOOPBACK_LATENCY => 0,
