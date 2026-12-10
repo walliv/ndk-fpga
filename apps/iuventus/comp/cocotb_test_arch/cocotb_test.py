@@ -75,12 +75,13 @@ class IuventusUserCoreNfbDevice(cocotbext_nfb.NfbDevice):
         # driver only needs MI_CLK.
         self.mi = [MIRequestDriver(self._dut, "MI", self._dut.MI_CLK)]
 
-        # Conformance watchdog (sampling only) on the DMA_CLK MFBs: NVME_WR_MFB, and NVME_RD_MFB once
-        # per endpoint. Discovery cannot index the per-endpoint arrays, so it skips them.
+        # Conformance watchdog (sampling only) on the DMA_CLK MFBs, the NVME ones once per
+        # endpoint. Discovery cannot index the per-endpoint arrays, so it skips them.
         self.mfb_props = attach_mfb_properties(self._dut, self._dut.DMA_CLK, reset=self._dut.DMA_RST,
-                                               exclude=("CORE_RD_MFB", "NVME_RD_MFB"))
-        self.mfb_props.update(attach_endpoint_mfb_properties(self._dut, self._dut.DMA_CLK,
-                                                             reset=self._dut.DMA_RST))
+                                               exclude=("CORE_RD_MFB", "NVME_RD_MFB", "NVME_WR_MFB"))
+        for group in ("NVME_RD_MFB", "NVME_WR_MFB"):
+            self.mfb_props.update(attach_endpoint_mfb_properties(self._dut, self._dut.DMA_CLK, group,
+                                                                 reset=self._dut.DMA_RST))
 
     async def _reset(self):
         self._dut.USR_RST.value = 1
@@ -1225,7 +1226,7 @@ async def _case_latency_qd1(dut, dev, test, mode: str = "rd"):
                 dut._log.debug(
                     f"LATMON items={it} outst={int(dut.lat_outstanding_r.value)} "
                     f"start={int(dut.lat_start_event_s.value)} opstat={int(dut.core_op_stat_vld.value)} "
-                    f"wr_sof={int(dut.NVME_WR_MFB_SOF.value)} wr_eof={int(dut.NVME_WR_MFB_EOF.value)} "
+                    f"wr_sof={int(dut.NVME_WR_MFB_SOF[0].value)} wr_eof={int(dut.NVME_WR_MFB_EOF[0].value)} "
                     f"wr_src={int(dut.NVME_WR_MFB_SRC_RDY.value)} inframe={int(dut.lat_wr_in_frame_r.value)} "
                     f"wrgate={int(dut.lat_wr_issue_ok.value)} newfr={int(dut.lat_wr_new_frame_s.value)} "
                     f"rdvld={int(dut.NVME_RD_REQ_VLD.value)} mode={int(dut.lat_meas_mode.value)}")
@@ -1244,7 +1245,7 @@ async def _case_latency_qd1(dut, dev, test, mode: str = "rd"):
         snap = (
             f"items={items} outst={int(dut.lat_outstanding_r.value)} "
             f"start={int(dut.lat_start_event_s.value)} opstat={int(dut.core_op_stat_vld.value)} "
-            f"wr_sof={int(dut.NVME_WR_MFB_SOF.value)} wr_eof={int(dut.NVME_WR_MFB_EOF.value)} "
+            f"wr_sof={int(dut.NVME_WR_MFB_SOF[0].value)} wr_eof={int(dut.NVME_WR_MFB_EOF[0].value)} "
             f"wr_src={int(dut.NVME_WR_MFB_SRC_RDY.value)} wr_dst={int(dut.NVME_WR_MFB_DST_RDY.value)} "
             f"inframe={int(dut.lat_wr_in_frame_r.value)} wrgate={int(dut.lat_wr_issue_ok.value)} "
             f"rdvld={int(dut.NVME_RD_REQ_VLD.value)} rdrdy={int(dut.NVME_RD_REQ_RDY.value)}"

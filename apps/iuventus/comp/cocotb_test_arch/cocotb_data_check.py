@@ -15,7 +15,6 @@ from cocotb.clock import Clock
 from cocotb.triggers import Timer, RisingEdge, ReadOnly
 
 from cocotbext.ofm.mi.drivers import MIRequestDriver
-from cocotbext.ofm.mfb.properties import attach_mfb_properties
 
 import iuventus_rw_test
 import iuventus_data_check
@@ -24,7 +23,7 @@ from iuventus_rw_test import IuventusTest
 from iuventus_data_check import DataCheck, run_fill, run_read_point, pattern_word, SPAN_MARGIN
 from user_core_model import RandDrawModel, _LFSR64_SEED, LFSR_LEAP, lfsr64_leap
 from dma_iuventus_mq_model import MultiQueueDmaModel, pattern_sector, SECT, BEAT, OP_READ, OP_WRITE
-from endpoint_view import EndpointView
+from endpoint_view import EndpointView, attach_endpoint_mfb_properties
 
 cocotbext_nfb = nfb_compat.load_cocotbext_nfb()
 
@@ -72,8 +71,8 @@ class DcNfbDevice(cocotbext_nfb.NfbDevice):
         self.mi = [MIRequestDriver(self._dut, "MI", self._dut.MI_CLK)]
         # Conformance on the DUT's own output only: the read streams are the model's MFBDriver, and
         # each checked bus costs Python work every cycle.
-        self.mfb_props = attach_mfb_properties(self._dut, self._dut.DMA_CLK, reset=self._dut.DMA_RST,
-                                               include=("NVME_WR_MFB",))
+        self.mfb_props = attach_endpoint_mfb_properties(self._dut, self._dut.DMA_CLK, "NVME_WR_MFB",
+                                                        reset=self._dut.DMA_RST)
 
     async def _reset(self):
         self._dut.USR_RST.value = 1

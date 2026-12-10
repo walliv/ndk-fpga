@@ -83,14 +83,14 @@ entity FS_RD_TB_TOP is
         NVME_RD_MFB_SRC_RDY : in  std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
         NVME_RD_MFB_DST_RDY : out std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
 
-        NVME_WR_MFB_DATA    : out std_logic_vector(FS_DATA_W-1 downto 0);
-        NVME_WR_MFB_META    : out std_logic_vector(max(1, log2(NUM_QUEUES))+64-1 downto 0);
-        NVME_WR_MFB_SOF     : out std_logic_vector(0 downto 0);
-        NVME_WR_MFB_EOF     : out std_logic_vector(0 downto 0);
-        NVME_WR_MFB_SOF_POS : out std_logic_vector(0 downto 0);
-        NVME_WR_MFB_EOF_POS : out std_logic_vector(5 downto 0);
-        NVME_WR_MFB_SRC_RDY : out std_logic;
-        NVME_WR_MFB_DST_RDY : in  std_logic
+        NVME_WR_MFB_DATA    : out slv_array_t(PCIE_ENDPOINTS-1 downto 0)(FS_DATA_W-1 downto 0);
+        NVME_WR_MFB_META    : out slv_array_t(PCIE_ENDPOINTS-1 downto 0)(max(1, log2(NUM_QUEUES))+64-1 downto 0);
+        NVME_WR_MFB_SOF     : out slv_array_t(PCIE_ENDPOINTS-1 downto 0)(0 downto 0);
+        NVME_WR_MFB_EOF     : out slv_array_t(PCIE_ENDPOINTS-1 downto 0)(0 downto 0);
+        NVME_WR_MFB_SOF_POS : out slv_array_t(PCIE_ENDPOINTS-1 downto 0)(0 downto 0);
+        NVME_WR_MFB_EOF_POS : out slv_array_t(PCIE_ENDPOINTS-1 downto 0)(5 downto 0);
+        NVME_WR_MFB_SRC_RDY : out std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
+        NVME_WR_MFB_DST_RDY : in  std_logic_vector(PCIE_ENDPOINTS-1 downto 0)
     );
 end entity;
 
@@ -129,6 +129,7 @@ begin
     generic map (
         NUM_QUEUES      => NUM_QUEUES,
         PCIE_ENDPOINTS  => PCIE_ENDPOINTS,
+        WR_STREAMS      => 1,
         LBA_PTR_W       => 64,
         MFB_REGION_SIZE => 1,
         MFB_BLOCK_SIZE  => 64,
@@ -166,13 +167,13 @@ begin
         ENG_RD_MFB_SRC_RDY => eng_rd_src_rdy,
         ENG_RD_MFB_DST_RDY => eng_rd_dst_rdy,
 
-        ENG_WR_MFB_DATA    => (others => '0'),
-        ENG_WR_MFB_META    => (others => '0'),
-        ENG_WR_MFB_SOF     => "0",
-        ENG_WR_MFB_EOF     => "0",
-        ENG_WR_MFB_SOF_POS => (others => '0'),
-        ENG_WR_MFB_EOF_POS => (others => '0'),
-        ENG_WR_MFB_SRC_RDY => '0',
+        ENG_WR_MFB_DATA    => (others => (others => '0')),
+        ENG_WR_MFB_META    => (others => (others => '0')),
+        ENG_WR_MFB_SOF     => (others => (others => '0')),
+        ENG_WR_MFB_EOF     => (others => (others => '0')),
+        ENG_WR_MFB_SOF_POS => (others => (others => '0')),
+        ENG_WR_MFB_EOF_POS => (others => (others => '0')),
+        ENG_WR_MFB_SRC_RDY => (others => '0'),
         ENG_WR_MFB_DST_RDY => open,
 
         DMA_RD_REQ_LBA_PTR    => NVME_RD_REQ_LBA_PTR,

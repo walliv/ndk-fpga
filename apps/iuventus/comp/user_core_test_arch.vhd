@@ -166,10 +166,10 @@ architecture TEST of USER_CORE is
     signal checker_ep_s      : natural range 0 to PCIE_ENDPOINTS -1;
 
     -- MFB Generator outputs
-    signal gen_mfb_sof     : std_logic_vector(NVME_WR_MFB_SOF'range);
-    signal gen_mfb_eof     : std_logic_vector(NVME_WR_MFB_EOF'range);
+    signal gen_mfb_sof     : std_logic_vector(core_wr_mfb_sof'range);
+    signal gen_mfb_eof     : std_logic_vector(core_wr_mfb_eof'range);
     signal gen_mfb_sof_pos : std_logic_vector(DMA_MFB_REGIONS*log2(DMA_MFB_REGION_SIZE*GEN_BLOCK_SPLIT) -1 downto 0);
-    signal gen_mfb_eof_pos : std_logic_vector(NVME_WR_MFB_EOF_POS'range);
+    signal gen_mfb_eof_pos : std_logic_vector(core_wr_mfb_eof_pos'range);
     signal gen_mfb_src_rdy : std_logic;
     signal gen_mfb_dst_rdy : std_logic;
 
@@ -191,7 +191,7 @@ architecture TEST of USER_CORE is
         sof      : std_logic_vector;
         eof      : std_logic_vector
     ) return std_logic_vector is
-        variable ret_data  : std_logic_vector(NVME_WR_MFB_DATA'range);
+        variable ret_data  : std_logic_vector(core_wr_mfb_data'range);
         variable tile_idx  : unsigned(7 downto 0);
         variable dyn_byte  : unsigned(7 downto 0);
         variable flag_byte : unsigned(7 downto 0);
@@ -3005,6 +3005,7 @@ begin
     generic map (
         NUM_QUEUES      => NUM_QUEUES,
         PCIE_ENDPOINTS  => PCIE_ENDPOINTS,
+        WR_STREAMS      => 1,
         LBA_PTR_W       => SQE_LBA_PTR_W,
         MFB_REGION_SIZE => DMA_MFB_REGION_SIZE,
         MFB_BLOCK_SIZE  => DMA_MFB_BLOCK_SIZE,
@@ -3042,14 +3043,14 @@ begin
         ENG_RD_MFB_SRC_RDY => core_rd_mfb_src_rdy,
         ENG_RD_MFB_DST_RDY => core_rd_mfb_dst_rdy,
 
-        ENG_WR_MFB_DATA    => core_wr_mfb_data,
-        ENG_WR_MFB_META    => core_wr_mfb_meta,
-        ENG_WR_MFB_SOF     => core_wr_mfb_sof,
-        ENG_WR_MFB_EOF     => core_wr_mfb_eof,
-        ENG_WR_MFB_SOF_POS => core_wr_mfb_sof_pos,
-        ENG_WR_MFB_EOF_POS => core_wr_mfb_eof_pos,
-        ENG_WR_MFB_SRC_RDY => core_wr_mfb_src_rdy,
-        ENG_WR_MFB_DST_RDY => core_wr_mfb_dst_rdy,
+        ENG_WR_MFB_DATA(0)    => core_wr_mfb_data,
+        ENG_WR_MFB_META(0)    => core_wr_mfb_meta,
+        ENG_WR_MFB_SOF(0)     => core_wr_mfb_sof,
+        ENG_WR_MFB_EOF(0)     => core_wr_mfb_eof,
+        ENG_WR_MFB_SOF_POS(0) => core_wr_mfb_sof_pos,
+        ENG_WR_MFB_EOF_POS(0) => core_wr_mfb_eof_pos,
+        ENG_WR_MFB_SRC_RDY(0) => core_wr_mfb_src_rdy,
+        ENG_WR_MFB_DST_RDY(0) => core_wr_mfb_dst_rdy,
 
         DMA_RD_REQ_LBA_PTR => NVME_RD_REQ_LBA_PTR,
         DMA_RD_REQ_LBA_NUM => NVME_RD_REQ_LBA_NUM,

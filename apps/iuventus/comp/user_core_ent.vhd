@@ -139,16 +139,17 @@ entity USER_CORE is
         -- Write interface: although the data size seems unlimited, the maximum is 128 KiB, or 256
         -- LBAs/32 pages
         -- ==============================
-        NVME_WR_MFB_DATA    : out std_logic_vector(DMA_MFB_REGIONS*DMA_MFB_REGION_SIZE*DMA_MFB_BLOCK_SIZE*DMA_MFB_ITEM_WIDTH-1 downto 0);
+        -- One stream per endpoint: element e may only carry frames of the queues endpoint e serves.
+        NVME_WR_MFB_DATA    : out slv_array_t(DMA_STREAMS-1 downto 0)(DMA_MFB_REGIONS*DMA_MFB_REGION_SIZE*DMA_MFB_BLOCK_SIZE*DMA_MFB_ITEM_WIDTH-1 downto 0);
         -- Per region: bits [SQE_LBA_PTR_W-1:0] = LBA address to which data should be written;
         -- bits [SQE_LBA_PTR_W+QID_W-1:SQE_LBA_PTR_W] = Queue Identifier this write request targets
-        NVME_WR_MFB_META    : out std_logic_vector(DMA_MFB_REGIONS*(SQE_LBA_PTR_W + maximum(1, log2(NUM_QUEUES))) -1 downto 0);
-        NVME_WR_MFB_SOF     : out std_logic_vector(DMA_MFB_REGIONS-1 downto 0);
-        NVME_WR_MFB_EOF     : out std_logic_vector(DMA_MFB_REGIONS-1 downto 0);
-        NVME_WR_MFB_SOF_POS : out std_logic_vector(DMA_MFB_REGIONS*maximum(1, log2(DMA_MFB_REGION_SIZE))-1 downto 0);
-        NVME_WR_MFB_EOF_POS : out std_logic_vector(DMA_MFB_REGIONS*log2(DMA_MFB_REGION_SIZE*DMA_MFB_BLOCK_SIZE)-1 downto 0);
-        NVME_WR_MFB_SRC_RDY : out std_logic;
-        NVME_WR_MFB_DST_RDY : in  std_logic;
+        NVME_WR_MFB_META    : out slv_array_t(DMA_STREAMS-1 downto 0)(DMA_MFB_REGIONS*(SQE_LBA_PTR_W + maximum(1, log2(NUM_QUEUES))) -1 downto 0);
+        NVME_WR_MFB_SOF     : out slv_array_t(DMA_STREAMS-1 downto 0)(DMA_MFB_REGIONS-1 downto 0);
+        NVME_WR_MFB_EOF     : out slv_array_t(DMA_STREAMS-1 downto 0)(DMA_MFB_REGIONS-1 downto 0);
+        NVME_WR_MFB_SOF_POS : out slv_array_t(DMA_STREAMS-1 downto 0)(DMA_MFB_REGIONS*maximum(1, log2(DMA_MFB_REGION_SIZE))-1 downto 0);
+        NVME_WR_MFB_EOF_POS : out slv_array_t(DMA_STREAMS-1 downto 0)(DMA_MFB_REGIONS*log2(DMA_MFB_REGION_SIZE*DMA_MFB_BLOCK_SIZE)-1 downto 0);
+        NVME_WR_MFB_SRC_RDY : out std_logic_vector(DMA_STREAMS-1 downto 0);
+        NVME_WR_MFB_DST_RDY : in  std_logic_vector(DMA_STREAMS-1 downto 0);
 
         -- =========================================================================================
         -- HBM port: one AXI3 master on its own pseudo-channel, in DMA_CLK

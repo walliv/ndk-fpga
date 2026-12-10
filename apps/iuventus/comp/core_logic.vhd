@@ -346,27 +346,22 @@ architecture FULL of CORE_LOGIC is
     signal nvme_rd_mfb_src_rdy : std_logic_vector(DMA_STREAMS -1 downto 0);
     signal nvme_rd_mfb_dst_rdy : std_logic_vector(DMA_STREAMS -1 downto 0);
 
-    signal nvme_wr_mfb_data    : std_logic_vector(DMA_MFB_REGIONS*DMA_MFB_REGION_SIZE*DMA_MFB_BLOCK_SIZE*DMA_MFB_ITEM_WIDTH-1 downto 0);
-    signal nvme_wr_mfb_meta    : std_logic_vector(DMA_MFB_REGIONS*(SQE_LBA_PTR_W + maximum(1, log2(NUM_QUEUES)))-1 downto 0);
-    signal nvme_wr_mfb_sof     : std_logic_vector(DMA_MFB_REGIONS-1 downto 0);
-    signal nvme_wr_mfb_eof     : std_logic_vector(DMA_MFB_REGIONS-1 downto 0);
-    signal nvme_wr_mfb_sof_pos : std_logic_vector(DMA_MFB_REGIONS*max(1, log2(DMA_MFB_REGION_SIZE))-1 downto 0);
-    signal nvme_wr_mfb_eof_pos : std_logic_vector(DMA_MFB_REGIONS*max(1, log2(DMA_MFB_REGION_SIZE*DMA_MFB_BLOCK_SIZE))-1 downto 0);
-    signal nvme_wr_mfb_src_rdy : std_logic;
-    signal nvme_wr_mfb_dst_rdy : std_logic;
+    -- One write stream per endpoint, still in pcie_clks(0).
+    signal nvme_wr_mfb_data    : slv_array_t(DMA_STREAMS -1 downto 0)(DMA_MFB_REGIONS*DMA_MFB_REGION_SIZE*DMA_MFB_BLOCK_SIZE*DMA_MFB_ITEM_WIDTH-1 downto 0);
+    signal nvme_wr_mfb_meta    : slv_array_t(DMA_STREAMS -1 downto 0)(DMA_MFB_REGIONS*(SQE_LBA_PTR_W + maximum(1, log2(NUM_QUEUES)))-1 downto 0);
+    signal nvme_wr_mfb_sof     : slv_array_t(DMA_STREAMS -1 downto 0)(DMA_MFB_REGIONS-1 downto 0);
+    signal nvme_wr_mfb_eof     : slv_array_t(DMA_STREAMS -1 downto 0)(DMA_MFB_REGIONS-1 downto 0);
+    signal nvme_wr_mfb_sof_pos : slv_array_t(DMA_STREAMS -1 downto 0)(DMA_MFB_REGIONS*max(1, log2(DMA_MFB_REGION_SIZE))-1 downto 0);
+    signal nvme_wr_mfb_eof_pos : slv_array_t(DMA_STREAMS -1 downto 0)(DMA_MFB_REGIONS*max(1, log2(DMA_MFB_REGION_SIZE*DMA_MFB_BLOCK_SIZE))-1 downto 0);
+    signal nvme_wr_mfb_src_rdy : std_logic_vector(DMA_STREAMS -1 downto 0);
+    signal nvme_wr_mfb_dst_rdy : std_logic_vector(DMA_STREAMS -1 downto 0);
 
-    -- The DMA's own per-endpoint write streams, fed frame by frame from USER_CORE's single one
-    -- (uc_wr_demux_g): endpoint e only ever sees frames of its own queues, in its own clock.
+    -- The DMA's own per-endpoint write streams, each in its endpoint's clock.
     constant UC_WR_QID_W : natural := maximum(1, log2(NUM_QUEUES));
 
     -- Depth of the two endpoint-1 stream crossings: 512 words fill the BRAM columns their width
     -- takes anyway, far over the pointer round trip a full-rate stream needs, i.e. several frames.
     constant EP1_XING_ITEMS : natural := 512;
-
-    -- USER_CORE's write stream demultiplexed per endpoint, still in pcie_clks(0): its DATA, META,
-    -- SOF/EOF and positions go to every endpoint alike, only the handshake is per endpoint.
-    signal uc_wr_mfb_src_rdy : std_logic_vector(DMA_STREAMS -1 downto 0);
-    signal uc_wr_mfb_dst_rdy : std_logic_vector(DMA_STREAMS -1 downto 0);
 
     signal dma_wr_mfb_data    : slv_array_t(DMA_STREAMS -1 downto 0)(DMA_MFB_REGIONS*DMA_MFB_REGION_SIZE*DMA_MFB_BLOCK_SIZE*DMA_MFB_ITEM_WIDTH-1 downto 0);
     signal dma_wr_mfb_meta    : slv_array_t(DMA_STREAMS -1 downto 0)(DMA_MFB_REGIONS*(SQE_LBA_PTR_W + UC_WR_QID_W)-1 downto 0);
@@ -376,13 +371,6 @@ architecture FULL of CORE_LOGIC is
     signal dma_wr_mfb_eof_pos : slv_array_t(DMA_STREAMS -1 downto 0)(DMA_MFB_REGIONS*max(1, log2(DMA_MFB_REGION_SIZE*DMA_MFB_BLOCK_SIZE))-1 downto 0);
     signal dma_wr_mfb_src_rdy : std_logic_vector(DMA_STREAMS -1 downto 0);
     signal dma_wr_mfb_dst_rdy : std_logic_vector(DMA_STREAMS -1 downto 0);
-    -- Endpoint of the frame at the head of USER_CORE's write stream: from the queue in its SOF
-    -- beat's META, held from that SOF to its EOF.
-    signal uc_wr_qid          : std_logic_vector(UC_WR_QID_W -1 downto 0);
-    signal uc_wr_ep_sof       : natural range 0 to DMA_STREAMS -1;
-    signal uc_wr_ep           : natural range 0 to DMA_STREAMS -1;
-    signal uc_wr_ep_r         : natural range 0 to DMA_STREAMS -1;
-    signal uc_wr_frame_r      : std_logic;
 
     -- HBM AXI3 per-port clock/reset + IP-ready/init-done
     signal hbm_axi_aclk     : std_logic_vector(HBM_PORTS -1 downto 0);
@@ -2252,50 +2240,15 @@ begin
             HBM_AXI_RREADY  => dma_hbm_axi_rready
         );
 
-    -- Each NVME_WR_MFB frame goes to queue_ep_f(META queue id), taken at SOF and held to EOF.
-    -- Only the selected endpoint's DST_RDY (endpoint 1's: room in wr_ep1_asfifox_i) paces it;
-    -- each endpoint drains its own frames, so the hold cannot deadlock.
-    assert (2**UC_WR_QID_W = NUM_QUEUES and DMA_MFB_REGIONS = 1)
-        report "CORE_LOGIC: the write META's queue field must name exactly NUM_QUEUES queues (a " &
-               "frame could otherwise name an endpoint that does not exist), in one MFB region"
-        severity failure;
-
-    uc_wr_qid    <= nvme_wr_mfb_meta(SQE_LBA_PTR_W + UC_WR_QID_W -1 downto SQE_LBA_PTR_W);
-    uc_wr_ep_sof <= work.iuventus_sizing_pkg.queue_ep_f(to_integer(unsigned(uc_wr_qid)), NUM_QUEUES, DMA_STREAMS);
-    uc_wr_ep     <= uc_wr_ep_r when (uc_wr_frame_r = '1') else uc_wr_ep_sof;
-
-    uc_wr_demux_g : for ep in 0 to DMA_STREAMS-1 generate
-        uc_wr_mfb_src_rdy(ep) <= nvme_wr_mfb_src_rdy when (uc_wr_ep = ep) else '0';
-    end generate;
-
-    nvme_wr_mfb_dst_rdy <= uc_wr_mfb_dst_rdy(uc_wr_ep);
-
     -- Endpoint 0 runs on pcie_clks(0), the user core's own clock: its stream goes straight in.
-    dma_wr_mfb_data(0)    <= nvme_wr_mfb_data;
-    dma_wr_mfb_meta(0)    <= nvme_wr_mfb_meta;
-    dma_wr_mfb_sof(0)     <= nvme_wr_mfb_sof;
-    dma_wr_mfb_eof(0)     <= nvme_wr_mfb_eof;
-    dma_wr_mfb_sof_pos(0) <= nvme_wr_mfb_sof_pos;
-    dma_wr_mfb_eof_pos(0) <= nvme_wr_mfb_eof_pos;
-    dma_wr_mfb_src_rdy(0) <= uc_wr_mfb_src_rdy(0);
-    uc_wr_mfb_dst_rdy(0)  <= dma_wr_mfb_dst_rdy(0);
-
-    uc_wr_frame_p : process (pcie_clks(0)) is
-    begin
-        if (rising_edge(pcie_clks(0))) then
-            if (nvme_wr_mfb_src_rdy = '1' and nvme_wr_mfb_dst_rdy = '1') then
-                if ((or nvme_wr_mfb_eof) = '1') then
-                    uc_wr_frame_r <= '0';
-                elsif ((or nvme_wr_mfb_sof) = '1') then
-                    uc_wr_frame_r <= '1';
-                    uc_wr_ep_r    <= uc_wr_ep_sof;
-                end if;
-            end if;
-            if (dma_rst_pipe_r(1) = '1') then
-                uc_wr_frame_r <= '0';
-            end if;
-        end if;
-    end process;
+    dma_wr_mfb_data(0)    <= nvme_wr_mfb_data(0);
+    dma_wr_mfb_meta(0)    <= nvme_wr_mfb_meta(0);
+    dma_wr_mfb_sof(0)     <= nvme_wr_mfb_sof(0);
+    dma_wr_mfb_eof(0)     <= nvme_wr_mfb_eof(0);
+    dma_wr_mfb_sof_pos(0) <= nvme_wr_mfb_sof_pos(0);
+    dma_wr_mfb_eof_pos(0) <= nvme_wr_mfb_eof_pos(0);
+    dma_wr_mfb_src_rdy(0) <= nvme_wr_mfb_src_rdy(0);
+    nvme_wr_mfb_dst_rdy(0) <= dma_wr_mfb_dst_rdy(0);
 
     -- Endpoint 1's doorbells: nothing ever offers it a submission (the DMA's single RQ stays
     -- endpoint 0's, see DMA_IUVENTUS's own PCIE_RQ_MFB port comment), so RQ idles.
@@ -2339,14 +2292,14 @@ begin
         port map (
             RX_CLK     => pcie_clks(0),
             RX_RESET   => dma_rst_pipe_r(1),
-            RX_DATA    => nvme_wr_mfb_data,
-            RX_META    => nvme_wr_mfb_meta,
-            RX_SOF     => nvme_wr_mfb_sof,
-            RX_EOF     => nvme_wr_mfb_eof,
-            RX_SOF_POS => nvme_wr_mfb_sof_pos,
-            RX_EOF_POS => nvme_wr_mfb_eof_pos,
-            RX_SRC_RDY => uc_wr_mfb_src_rdy(1),
-            RX_DST_RDY => uc_wr_mfb_dst_rdy(1),
+            RX_DATA    => nvme_wr_mfb_data(1),
+            RX_META    => nvme_wr_mfb_meta(1),
+            RX_SOF     => nvme_wr_mfb_sof(1),
+            RX_EOF     => nvme_wr_mfb_eof(1),
+            RX_SOF_POS => nvme_wr_mfb_sof_pos(1),
+            RX_EOF_POS => nvme_wr_mfb_eof_pos(1),
+            RX_SRC_RDY => nvme_wr_mfb_src_rdy(1),
+            RX_DST_RDY => nvme_wr_mfb_dst_rdy(1),
             RX_AFULL   => open,
             RX_STATUS  => open,
 

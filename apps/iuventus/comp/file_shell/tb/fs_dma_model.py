@@ -61,9 +61,10 @@ class FsDma(MultiQueueDmaModel):
                                               if o == OP_WRITE and c.qid == cmd.qid} | {(cmd.qid, cmd.lba)})
 
     # Writes, optionally failing ------------------------------------------------------------------
-    def _on_wr_frame(self, trans):
+    def _on_wr_frame(self, trans, ep):
         meta = int(trans.meta)
         qid = (meta >> 64) & ((1 << self.qid_w) - 1)
+        assert self.queue_ep(qid) == ep, f"a frame of queue {qid} came out on endpoint {ep}"
         lba = meta & ((1 << 64) - 1)
         data = bytes(trans.data)
         n = self.wr_seq
