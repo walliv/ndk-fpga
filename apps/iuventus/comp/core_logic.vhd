@@ -2074,7 +2074,6 @@ begin
         generic map (
             DEVICE => DEVICE,
             MI_WIDTH => MI_WIDTH,
-            MI_SAME_CLK => FALSE,
 
             NUM_QUEUES => NUM_QUEUES,
             -- QUEUE_DEPTH: per-queue outstanding-command depth. Larger NUM_QUEUES x
@@ -2094,9 +2093,8 @@ begin
             PCIE_MFB_BLOCK_SIZE  => PCIE_RQ_MFB_BLOCK_SIZE,
             PCIE_MFB_ITEM_WIDTH  => PCIE_RQ_MFB_ITEM_WIDTH,
 
-            -- Enable the stall-class profiler, published as MI counters at 0x0A4..0x0C8.
-            -- Off by default; turned on to locate where the DMA spends stalled cycles.
-            PROFILE_EN => true,
+            -- The stall-class profiler and the statistics counters the measurement tools read.
+            DIAG_EN => true,
 
             -- Hold each endpoint's WRBUFF drain AR issue while its ingest FIFO fills.
             DRAIN_HOLD_EN => true,

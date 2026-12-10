@@ -17,7 +17,7 @@ Prerequisites
 * A Python environment with ``nfb``, ``fdt``, ``numpy``, ``ofm`` and ``cocotbext.ofm``.
 * ``fzc`` built from the SPDK checkout.
 * The SSDs and the FPGA's PF1 bound to ``uio_pci_generic`` with bus-master set.
-* For the stall profile (``--profile``): firmware built with **PROFILE_EN**. Without it every profiling
+* For the stall profile (``--profile``): firmware built with **DIAG_EN**. Without it every profiling
   counter reads zero.
 
 .. warning::

@@ -851,7 +851,7 @@ def run_stall_profile(test, queues: int, settle_seconds: float = 3.0, results_fi
                       sleep_fn=sleep, verbose: bool = True):
     """CLI '-p': DMA stall-class breakdown across read/write x rand/seq x 4K/16K/128K.
 
-    Requires firmware built with PROFILE_EN -- without it every counter reads zero, which the
+    Requires firmware built with DIAG_EN -- without it every counter reads zero, which the
     per-point checks below then reject rather than render as a breakdown.
 
     IOPS comes from the core's EVENT_COUNTER, not a host clock. Percentages are shares of ELAPSED
@@ -1002,7 +1002,7 @@ def parseParams():
     parser.add_argument('-t', '--throughput', action='store_true', help="Measure and print the throughput of read and write requests")
     # long-only: -p is already taken by --process
     parser.add_argument('--profile', action='store_true',
-                        help="Collect the DMA stall-class profile (needs PROFILE_EN firmware)")
+                        help="Collect the DMA stall-class profile (needs DIAG_EN firmware)")
     parser.add_argument('--profile-results-file', default='stall_profile.json',
                         help='Path to the stall-profile results JSON')
     parser.add_argument('-p', '--process', action='store_true', help="Process the measurement results and generate graphs")
