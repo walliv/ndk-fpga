@@ -170,7 +170,8 @@ def run_fill(test: IuventusTest, dc: DataCheck, queues: int, span: int, sleep_fn
              poll_s: float = 0.05, timeout_polls: int = 20000) -> dict:
     """Pattern over LBAs [0, span + SPAN_MARGIN) of queues 0..queues-1 in 128 KiB frames. Burst size
     stays 1: it is also the generator's frames per channel, so this is per-frame round robin. Each
-    queue's sequential counter proves its coverage."""
+    queue's sequential counter proves its coverage, and a generator stops once its queues have it:
+    a faster endpoint must not write on past the region."""
     assert_fzc_running(test)
     assert span > 0 and span % FILL_LBAS == 0, "span must be a positive multiple of 256 LBAs"
     frames_per_q = span // FILL_LBAS + SPAN_MARGIN // FILL_LBAS
@@ -197,7 +198,17 @@ def run_fill(test: IuventusTest, dc: DataCheck, queues: int, span: int, sleep_fn
     wr0 = dc.counter(1)
     fc0 = test.gen.frame_count
     test.gen.enabled = True
-    done = _wait(lambda: dc.counter(1) - wr0 >= target, sleep_fn, timeout_polls, poll_s)
+    running = list(test.gen.active)
+
+    def filled():
+        for item in list(running):
+            gen, qs = item
+            if all(dc.seq_addr(q) >= span + SPAN_MARGIN for q in qs):
+                gen.enabled = False
+                running.remove(item)
+        return not running
+
+    done = _wait(filled, sleep_fn, timeout_polls, poll_s)
     test.gen.enabled = False
     # Every frame the generator counted still reaches a drive; its completion closes the fill.
     issued = test.gen.frame_count - fc0

@@ -29,6 +29,7 @@ NVC_RUN_ENV += PYTHONPATH=$(BENCH_DIR)/../cocotb_common:$(BENCH_DIR)/../../sw:$$
 # NUM_QUEUES: USER_CORE's own generic (round-robin QID width across DMA queues). No QUEUE_DEPTH
 # generic exists on USER_CORE (that belongs to DMA_IUVENTUS) so it is not exposed here.
 NUM_QUEUES ?= 1
+PCIE_ENDPOINTS ?= 1
 
 WAVEFORM_FILE=user_core.fst
 DEBUG_ENABLE ?= false
@@ -46,7 +47,7 @@ all: test
 # (build/common.mk) analyzes+elaborates+runs in a single recipe, so this must run first.
 devtree:
 	mkdir -p $(NETCOPE_TEMP)
-	tclsh gen_devtree.tcl $(NETCOPE_TEMP)DevTree.dtb
+	tclsh gen_devtree.tcl $(NETCOPE_TEMP)DevTree.dtb $(PCIE_ENDPOINTS)
 
 # NUM_QUEUES goes in as both an elaboration generic and an env var, so the Python side knows
 # which value the design was built with and can predict the round-robin QID pattern.
@@ -58,6 +59,7 @@ test: devtree
 DC_GENERICS := -g NUM_QUEUES=4 -g PCIE_ENDPOINTS=2 -g DMA_STREAMS=2 -g DMA_MFB_REGION_SIZE=1 \
                -g DMA_MFB_BLOCK_SIZE=64 -g DATA_CHECK=true
 
+test-data-check: PCIE_ENDPOINTS = 2
 test-data-check: devtree
 	NUM_QUEUES=4 PCIE_ENDPOINTS=2 DATA_CHECK=1 COCOTB_TEST_MODULES=cocotb_data_check \
 		NVC_ELAB_ARGS="$(DC_GENERICS)" $(MAKE) "SYNTHFILES=$(OFM_PATH)/build/targets/comp_vivado.tcl" nvc-sim

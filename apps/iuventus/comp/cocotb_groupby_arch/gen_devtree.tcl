@@ -29,7 +29,7 @@ set OUT_DTS "[file rootname $OUT_DTB].dts"
 # so the node's reg offsets are absolute MI addresses on this bus.
 set dts ""
 dts_create_default_mi_bar_node dts 0 0 {
-    dts_application dts 0 "GROUPBY"
+    dts_application dts 0 "GROUPBY" 1
 }
 
 set dts_string "/dts-v1/;

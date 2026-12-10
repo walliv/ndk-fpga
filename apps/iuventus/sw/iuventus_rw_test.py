@@ -360,6 +360,7 @@ class IuventusTestRegMap(IntEnum):
     EVCR_TOTAL_CYCLES    = 0x2C
     RD_CH_MINMAX         = 0x58
     RD_BURST             = 0x5C
+    QUEUES_PER_EP        = 0x6C
 
 
 class LatencyMeterOutput(ofm.comp.dma.latency_meas.calam_graph.LatencyMeterOutput):
@@ -376,12 +377,87 @@ class LatencyMeterOutput(ofm.comp.dma.latency_meas.calam_graph.LatencyMeterOutpu
         self.draw_cumdib(tst_grps)
 
 
+def _all_gens(name):
+    """A setting every generator holds alike."""
+    def setter(self, val):
+        for gen in self.gens:
+            setattr(gen, name, val)
+    return property(lambda self: getattr(self.gens[0], name), setter)
+
+
+class WriteGenerators:
+    """The write generator of each endpoint, driven as the single MfbGenerator of a one-endpoint
+    design. Only those with a queue in the range set last are ever started."""
+
+    frame_length = _all_gens("frame_length")
+    burst_size = _all_gens("burst_size")
+    channel_increment = _all_gens("channel_increment")
+
+    def __init__(self, gens, queues_per_ep):
+        self.gens = gens
+        self.queues_per_ep = queues_per_ep
+        # (generator, its queues) of the range in use.
+        self.active = [(gens[0], range(0))]
+
+    def set_range(self, ch_min: int, ch_max: int) -> None:
+        """Queues ch_min..ch_max; with several generators each counts its endpoint's own from 0."""
+        self.active = []
+        for ep, gen in enumerate(self.gens):
+            first = ep * self.queues_per_ep
+            last = first + self.queues_per_ep - 1 if len(self.gens) > 1 else ch_max
+            queues = range(max(ch_min, first), min(ch_max, last) + 1)
+            if queues:
+                gen.minimum_channel = queues[0] - first
+                gen.maximum_channel = queues[-1] - first
+                self.active.append((gen, queues))
+        assert self.active, f"no write generator serves queues {ch_min}..{ch_max}"
+
+    @property
+    def bursting(self) -> bool:
+        return self.gens[0].bursting
+
+    @bursting.setter
+    def bursting(self, val: bool) -> None:
+        # A finished burst leaves its enable set, so leaving burst mode would start a free run.
+        if not val:
+            self.enabled = False
+        for gen in self.gens:
+            gen.bursting = val
+
+    @property
+    def enabled(self) -> bool:
+        return any(gen.enabled for gen in self.gens)
+
+    @enabled.setter
+    def enabled(self, en: bool) -> None:
+        if not en:
+            for gen in self.gens:
+                gen.enabled = False
+            return
+        # A burst is a frame count, all of it on one queue, so exactly one generator may emit it.
+        for gen, _ in self.active[:1] if self.bursting else self.active:
+            gen.enabled = True
+
+    @property
+    def generating(self) -> bool:
+        return any(gen.generating for gen in self.gens)
+
+    @property
+    def frame_count(self) -> int:
+        return sum(gen.frame_count for gen in self.gens)
+
+
 class IuventusTest(nfb.BaseComp):
     DT_COMPATIBLE = "ziti,iuventus_test_ctrl"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.gen = MfbGenerator(*args, **kwargs)
+        nodes = [n for n in self._dev.fdt_get_compatible(MfbGenerator.DT_COMPATIBLE)
+                 if n.name.startswith("nvme_wr_data_gen")]
+        # A single generator serves every queue, and its image may predate QUEUES_PER_EP.
+        self.gen = WriteGenerators(
+            [MfbGenerator(dev=self._dev, node=n) for n in nodes],
+            self._comp.read32(IuventusTestRegMap.QUEUES_PER_EP.value) if len(nodes) > 1 else 0)
         self.gen.burst_size = 1
         self.gen.bursting = True
         self.clk_period = 4*(10**-9)
@@ -553,8 +629,7 @@ class IuventusTest(nfb.BaseComp):
 
     def set_wr_channel_range(self, ch_min: int, ch_max: int):
         """Set the write-side (MFB_GENERATOR_MI32) round-robin channel range [ch_min, ch_max]."""
-        self.gen.minimum_channel = ch_min
-        self.gen.maximum_channel = ch_max
+        self.gen.set_range(ch_min, ch_max)
 
     def set_queue_range(self, num_queues: int):
         """Confine both read and write request generation to queues 0..num_queues-1."""

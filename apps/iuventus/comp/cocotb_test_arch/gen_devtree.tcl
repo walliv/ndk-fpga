@@ -17,8 +17,9 @@ source "$NDK_FPGA_PATH/comp/mfb_tools/debug/generator/DevTree.tcl"
 source "$NDK_FPGA_PATH/comp/debug/data_logger/DevTree.tcl"
 source "$NDK_FPGA_PATH/apps/iuventus/comp/DevTree.tcl"
 
-# Usage: tclsh gen_devtree.tcl <path-to-output.dtb>
+# Usage: tclsh gen_devtree.tcl <path-to-output.dtb> [<PCIe endpoints>]
 set OUT_DTB [lindex $argv 0]
+set PCIE_EPS [expr {[llength $argv] > 1 ? [lindex $argv 1] : 1}]
 if {$OUT_DTB eq ""} {
     set OUT_DTB "DevTree.dtb"
 }
@@ -29,7 +30,7 @@ set OUT_DTS "[file rootname $OUT_DTB].dts"
 # so the node's reg offsets are absolute MI addresses on this bus.
 set dts ""
 dts_create_default_mi_bar_node dts 0 0 {
-    dts_application dts 0 "TEST"
+    dts_application dts 0 "TEST" $PCIE_EPS
 }
 
 set dts_string "/dts-v1/;

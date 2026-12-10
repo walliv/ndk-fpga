@@ -22,7 +22,7 @@ import nfb_compat
 from iuventus_rw_test import IuventusTest
 from iuventus_data_check import DataCheck, run_fill, run_read_point, pattern_word, SPAN_MARGIN
 from user_core_model import RandDrawModel, _LFSR64_SEED, LFSR_LEAP, lfsr64_leap
-from dma_iuventus_mq_model import MultiQueueDmaModel, pattern_sector, SECT, BEAT, OP_READ, OP_WRITE
+from dma_iuventus_mq_model import MultiQueueDmaModel, pattern_sector, SECT, BEAT, OP_READ, OP_WRITE, SQE_LBA_PTR_W
 from endpoint_view import EndpointView, attach_endpoint_mfb_properties
 
 cocotbext_nfb = nfb_compat.load_cocotbext_nfb()
@@ -237,15 +237,22 @@ async def draw_checker(dut, state):
         await RisingEdge(dut.DMA_CLK)
         await ReadOnly()
         if model is None:
-            model = RandDrawModel(regions=1, state=_lvl(dut.lfsr_r))
+            model = RandDrawModel(regions=PCIE_ENDPOINTS, state=_lvl(dut.lfsr_r))
             step = steps_since_reset(model.state)
         if _lvl(dut.lfsr_r) != model.state:
             state["errors"].append(f"LFSR state {_lvl(dut.lfsr_r):#x}, model {model.state:#x}")
             return
         active = _lvl(dut.seq_en) == 1
         rd = _lvl(dut.rd_req_accepted_s) == 1
-        wr = (_lvl(dut.gen_nvme_wr_accept) & 1) == 1
-        rd_lba, _ = model.cycle(read=rd, writes=(wr,), active=active)
+        wr = _lvl(dut.gen_nvme_wr_accept)
+        writes = [bool(wr >> ep & 1) for ep in range(PCIE_ENDPOINTS)]
+        rd_lba, wr_lba = model.cycle(read=rd, writes=writes, active=active)
+        if active and _lvl(dut.tst_sel_reg) & 1:
+            for ep in (ep for ep, w in enumerate(writes) if w):
+                got = _lvl(dut.gen_wr_meta_full[ep]) & ((1 << SQE_LBA_PTR_W) - 1)
+                state["wr_draws"] = state.get("wr_draws", 0) + 1
+                if got != wr_lba[ep] & _lvl(dut.dc_addr_mask):
+                    state["errors"].append(f"endpoint {ep}'s write took {got:#x}, model draw {wr_lba[ep]:#x}")
         drawn = active and rd and _lvl(dut.tst_sel_reg) & 1
         if rd:
             got = _lvl(dut.core_rd_req_lba_ptr)
@@ -380,6 +387,135 @@ async def test_fill_then_checked_reads(dut):
     for addressing, size, reads in (("rand", 7, 160), ("seq", 7, 160), ("rand", 255, 10), ("seq", 255, 10)):
         res, win = await checked_point(dut, dev, test, dc, addressing, size, reads, span=FILL_SPAN)
         scoreboard(res, win)
+
+
+async def _write_run(dut, dev, test, dc, addressing, size, cycles, settle=400):
+    """Free-running pattern writes over all queues for `cycles`: per endpoint, the share of them that
+    moved a beat. Every frame must carry the pattern of its own queue and block, on fresh blocks."""
+    frm0 = len(dev.model.wr_frames)
+    chk = {"running": True, "errors": [], "per_q": {}, "draws": 0, "drawn": []}
+    mon = cocotb.start_soon(draw_checker(dut, chk))
+    await e(lambda: setattr(dc, "span_mask", 0))()
+    await e(dc.control)(True, False)
+    await e(test.set_queue_range)(NUM_QUEUES)
+    await e(lambda: setattr(test, "tst_addressing", addressing))()
+    await e(lambda: setattr(test, "tst_mode", "wr"))()
+    await e(lambda: setattr(test, "contig_test", True))()
+    await e(lambda: setattr(test.gen, "bursting", False))()
+    # One frame per queue turn: the sweep's 64 would keep the window on each endpoint's first queue.
+    await e(test.disp_wr_req)(0, size, 1)
+    for _ in range(settle):
+        await RisingEdge(dut.DMA_CLK)
+    beats = [0] * PCIE_ENDPOINTS
+    both = 0
+    for _ in range(cycles):
+        await RisingEdge(dut.DMA_CLK)
+        await ReadOnly()
+        moved = _lvl(dut.NVME_WR_MFB_SRC_RDY) & _lvl(dut.NVME_WR_MFB_DST_RDY)
+        for ep in range(PCIE_ENDPOINTS):
+            beats[ep] += moved >> ep & 1
+        both += moved == (1 << PCIE_ENDPOINTS) - 1
+    await e(iuventus_rw_test._throughput_point_stop)(test, "wr", sleep_fn=lambda _s: None)
+    issued = await e(lambda: test.gen.frame_count)()
+    for _ in range(20000):
+        await RisingEdge(dut.DMA_CLK)
+        if dev.model.idle() and len(dev.model.wr_frames) >= issued:
+            break
+    chk["running"] = False
+    await mon
+    await RisingEdge(dut.DMA_CLK)
+    frames = dev.model.wr_frames[frm0:]
+    assert not chk["errors"], f"random-draw errors, first {chk['errors'][:3]}"
+    assert len(dev.model.wr_frames) == issued, f"{issued} frames generated, {len(dev.model.wr_frames)} arrived"
+    assert all(n == (size + 1) * SECT for _, _, n in frames)
+    for q in range(NUM_QUEUES):
+        lbas = [lba for qid, lba, _ in frames if qid == q]
+        assert lbas and len(set(lbas)) == len(lbas), f"queue {q} wrote {len(lbas)} frames, some to one block"
+        if addressing == "seq":
+            assert all(b - a == size + 1 for a, b in zip(lbas, lbas[1:])), f"queue {q} skipped blocks: {lbas[:8]}"
+        bad = [lba + i for lba in lbas for i in range(size + 1)
+               if dev.model.storage[(q, lba + i)] != pattern_sector(q, lba + i)]
+        assert not bad, f"queue {q}: {len(bad)} sectors without their pattern, first {bad[:4]}"
+    if addressing == "rand":
+        assert chk["wr_draws"] >= len(frames), f"{chk['wr_draws']} write draws scored for {len(frames)} frames"
+    rate = [b / cycles for b in beats]
+    cocotb.log.info(f"{addressing} {(size + 1) / 2} KiB writes: beats per cycle {rate}, both at once {both / cycles:.3f}")
+    return rate, both
+
+
+@cocotb.test(timeout_time=300, timeout_unit="ms")
+async def test_writes_fill_both_endpoints(dut):
+    """Each endpoint's generator fills its own stream: with the DMA always ready no size loses more
+    than 2 % of the cycles on either endpoint."""
+    dev, test, dc = await setup(dut, wr_rdy_prob=1.0, wr_lat=(10, 60))
+    for addressing, size in (("rand", 7), ("seq", 7), ("seq", 255), ("rand", 31)):
+        rate, _ = await _write_run(dut, dev, test, dc, addressing, size, 4000)
+        assert min(rate) > 0.98, f"{addressing} {size}: beats per cycle {rate}"
+
+
+@cocotb.test(timeout_time=300, timeout_unit="ms")
+async def test_writes_under_backpressure(dut):
+    """Both endpoints refusing beats independently: no frame is lost, moved to the other endpoint or
+    written with another's address or data."""
+    dev, test, dc = await setup(dut, wr_rdy_prob=0.6)
+    for addressing, size in (("rand", 0), ("seq", 0), ("rand", 7), ("seq", 7)):
+        _, both = await _write_run(dut, dev, test, dc, addressing, size, 3000)
+        assert both > 0, "the endpoints never moved a beat together"
+
+
+@cocotb.test(timeout_time=300, timeout_unit="ms")
+async def test_write_queue_ranges(dut):
+    """Any queue range reaches exactly its queues, whichever endpoints they sit on, and a burst is
+    its frame count over both generators together."""
+    dev, test, dc = await setup(dut)
+    for lo in range(NUM_QUEUES):
+        for hi in range(lo, NUM_QUEUES):
+            await e(test.set_wr_channel_range)(lo, hi)
+            # A generator's queue counter keeps its last value until it wraps into the new range.
+            for bursting, frames in ((False, 1), (True, 3)):
+                await e(lambda: setattr(test.gen, "bursting", bursting))()
+                before = len(dev.model.wr_frames)
+                await e(test.disp_wr_req)(lo * 4096, 0, frames)
+                if not bursting:
+                    for _ in range(300):
+                        await RisingEdge(dut.DMA_CLK)
+                    await e(lambda: setattr(test.gen, "enabled", False))()
+                for _ in range(1500):
+                    await RisingEdge(dut.DMA_CLK)
+                new = [q for q, _, _ in dev.model.wr_frames[before:]]
+                if bursting:
+                    assert len(new) == 3 and set(new) <= set(range(lo, hi + 1)), f"{lo}..{hi}: burst gave {new}"
+                else:
+                    assert set(new[2 * NUM_QUEUES:]) == set(range(lo, hi + 1)), f"{lo}..{hi}: queues {new}"
+
+
+@cocotb.test(timeout_time=300, timeout_unit="ms")
+async def test_latency_mode_admits_one_write(dut):
+    """Latency mode with both generators running: one write in flight over both endpoints and never two
+    started together; endpoint 0 goes first, and endpoint 1 is served once it stops."""
+    dev, test, dc = await setup(dut, wr_rdy_prob=0.7)
+    await e(test.set_queue_range)(NUM_QUEUES)
+    await e(lambda: setattr(test, "tst_mode", "wr"))()
+    await e(lambda: setattr(test, "lat_meas_mode", True))()
+    await e(lambda: setattr(test, "contig_test", True))()
+    await e(lambda: setattr(test.gen, "bursting", False))()
+    await e(test.disp_wr_req)(0, 7, 1)
+    seen = [0] * PCIE_ENDPOINTS
+    open_writes = 0
+    for cycle in range(8000):
+        await RisingEdge(dut.DMA_CLK)
+        if cycle == 4000:
+            cocotb.start_soon(e(lambda: setattr(test.gen.gens[0], "enabled", False))())
+        await ReadOnly()
+        open_writes -= _lvl(dut.NVME_OP_STAT_VLD) & 1
+        starts = _lvl(dut.lat_wr_start_s)
+        assert bin(starts).count("1") + open_writes <= 1, f"{open_writes} writes in flight, starts {starts:b}"
+        for ep in range(PCIE_ENDPOINTS):
+            seen[ep] += starts >> ep & 1
+            open_writes += starts >> ep & 1
+    cocotb.log.info(f"writes started per endpoint: {seen}")
+    await e(lambda: setattr(test.gen, "enabled", False))()
+    assert min(seen) > 10, f"writes started per endpoint: {seen}"
 
 
 @cocotb.test(timeout_time=300, timeout_unit="ms")
