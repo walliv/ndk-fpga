@@ -77,13 +77,13 @@ class GroupByNfbDevice(cocotbext_nfb.NfbDevice):
         self._dut.FPGA_ID_VLD.value = 0
 
         self.mi = [MIRequestDriver(self._dut, "MI", self._dut.MI_CLK)]
-        # NVME_RD_MFB and PIPE_RD_MFB are per-endpoint arrays discovery cannot index: NVME_RD_MFB
-        # gets one checker per endpoint, PIPE_RD_MFB is checked anyway after the merge at ENG_RD_MFB.
+        # These are per-endpoint arrays discovery cannot index: the NVME streams get one checker per endpoint, PIPE_RD_MFB is checked anyway after the merge at ENG_RD_MFB.
         self.mfb_props = attach_mfb_properties(self._dut, self._dut.DMA_CLK,
                                                reset=self._dut.DMA_RST,
-                                               exclude=("NVME_RD_MFB", "PIPE_RD_MFB"))
-        self.mfb_props.update(attach_endpoint_mfb_properties(self._dut, self._dut.DMA_CLK,
-                                                             reset=self._dut.DMA_RST))
+                                               exclude=("NVME_RD_MFB", "PIPE_RD_MFB", "NVME_WR_MFB"))
+        for group in ("NVME_RD_MFB", "NVME_WR_MFB"):
+            self.mfb_props.update(attach_endpoint_mfb_properties(self._dut, self._dut.DMA_CLK, group,
+                                                                 reset=self._dut.DMA_RST))
 
     async def _reset(self):
         self._dut.USR_RST.value = 1

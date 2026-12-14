@@ -16,7 +16,7 @@ from cocotbext.ofm.mfb.drivers import MFBDriver
 from cocotbext.ofm.mfb.monitors import MFBMonitor
 from cocotbext.ofm.mfb.transaction import MfbTransactionWithMeta
 
-from endpoint_view import EndpointView
+from endpoint_view import EndpointView, endpoint_views
 
 # NVME_OP_STAT_TYPE: "0 for write, 1 for read" (see user_core_ent.vhd's port comment).
 OP_STAT_TYPE_WRITE = 0
@@ -113,12 +113,16 @@ class SimplifiedDmaModel:
         # NVME_RD_MFB is per endpoint; this single-outstanding model serves endpoint 0's stream.
         self._rd = EndpointView(dut, 0)
         self._idle_rd_mfb()
-        dut.NVME_WR_MFB_DST_RDY.value = 1
+        self._all_wr_rdy = (1 << len(dut.NVME_WR_MFB_DST_RDY)) - 1
+        dut.NVME_WR_MFB_DST_RDY.value = self._all_wr_rdy
 
         self._rd_mfb_driver = MFBDriver(self._rd, "NVME_RD_MFB", clk, mfb_params=_RD_MFB_PARAMS,
                                         idle_generator=IdleGenerator())
-        self._wr_mfb_monitor = MFBMonitor(dut, "NVME_WR_MFB", clk, mfb_params=_WR_MFB_PARAMS, trans_type=MfbTransactionWithMeta)
-        self._wr_mfb_monitor.add_callback(self._on_wr_frame)
+        self._wr_mfb_monitors = [MFBMonitor(view, "NVME_WR_MFB", clk, mfb_params=_WR_MFB_PARAMS,
+                                            trans_type=MfbTransactionWithMeta)
+                                 for view in endpoint_views(dut, "NVME_WR_MFB")]
+        for mon in self._wr_mfb_monitors:
+            mon.add_callback(self._on_wr_frame)
 
         cocotb.start_soon(self._rst_loop())
         cocotb.start_soon(self._rd_req_loop())
@@ -196,7 +200,7 @@ class SimplifiedDmaModel:
         backpressure window is active."""
         while True:
             await RisingEdge(self._clk)
-            self._dut.NVME_WR_MFB_DST_RDY.value = int(not self._bp_active)
+            self._dut.NVME_WR_MFB_DST_RDY.value = 0 if self._bp_active else self._all_wr_rdy
 
     async def _backpressure_loop(self):
         """One `_bp_active` window shared by RDY and DST_RDY, so both drop together regardless of

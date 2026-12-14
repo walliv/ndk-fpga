@@ -14,7 +14,6 @@ from cocotb.clock import Clock
 from cocotb.triggers import Timer, RisingEdge, ReadOnly, ClockCycles
 
 from cocotbext.ofm.mi.drivers import MIRequestDriver
-from cocotbext.ofm.mfb.properties import attach_mfb_properties
 
 # Imported as a library (its `__main__` CLI never runs): iuventus_rw_test.py already implements the
 # MI register map used on real hardware.
@@ -75,12 +74,11 @@ class IuventusUserCoreNfbDevice(cocotbext_nfb.NfbDevice):
         # driver only needs MI_CLK.
         self.mi = [MIRequestDriver(self._dut, "MI", self._dut.MI_CLK)]
 
-        # Conformance watchdog (sampling only) on the DMA_CLK MFBs: NVME_WR_MFB, and NVME_RD_MFB once
-        # per endpoint. Discovery cannot index the per-endpoint arrays, so it skips them.
-        self.mfb_props = attach_mfb_properties(self._dut, self._dut.DMA_CLK, reset=self._dut.DMA_RST,
-                                               exclude=("CORE_RD_MFB", "NVME_RD_MFB"))
-        self.mfb_props.update(attach_endpoint_mfb_properties(self._dut, self._dut.DMA_CLK,
-                                                             reset=self._dut.DMA_RST))
+        # Conformance watchdog (sampling only) on the DMA_CLK MFBs, one checker per endpoint.
+        self.mfb_props = {}
+        for group in ("NVME_RD_MFB", "NVME_WR_MFB", "CORE_WR_MFB"):
+            self.mfb_props.update(attach_endpoint_mfb_properties(self._dut, self._dut.DMA_CLK, group,
+                                                                 reset=self._dut.DMA_RST))
 
     async def _reset(self):
         self._dut.USR_RST.value = 1
@@ -701,7 +699,7 @@ async def _case_rand_draw_per_accept(dut, dev, test, cycles=6000):
                     errors.append(f"read took {got:#x}, model draw {rd_lba:#x}")
             if wr:
                 stats["wr"] += 1
-                got = _lvl(dut.gen_wr_meta_full) & ((1 << SQE_LBA_PTR_W) - 1)
+                got = _lvl(dut.gen_wr_meta_full[0]) & ((1 << SQE_LBA_PTR_W) - 1)
                 if got != wr_lba:
                     errors.append(f"write frame took {got:#x}, model draw {wr_lba:#x}")
             if rd and wr:
@@ -811,7 +809,7 @@ async def _case_lba_alignment_sweep(dut, dev, test, n_queues):
                 _score("rd", q, _lvl(dut.core_rd_req_lba_ptr), n_lbas, rand)
                 advance[q] = advance.get(q, 0) + n_lbas
             if _lvl(dut.gen_nvme_wr_accept) & 1:
-                meta = _lvl(dut.gen_wr_meta_full)
+                meta = _lvl(dut.gen_wr_meta_full[0])
                 q = _seq_idx(meta >> SQE_LBA_PTR_W)
                 n_lbas = point["size"] + 1
                 _score("wr", q, meta & ((1 << SQE_LBA_PTR_W) - 1), n_lbas, rand)
@@ -1079,7 +1077,7 @@ async def _case_write_gen_burst_mode(dut, dev, test):
         while True:
             await RisingEdge(dut.DMA_CLK)
             await ReadOnly()
-            if int(dut.mfb_generator_i.mfb_generator_i.burst_fsm_pst.value) == 1:
+            if int(dut.wr_gen_g[0].mfb_generator_i.mfb_generator_i.burst_fsm_pst.value) == 1:
                 seen_countdown = True
 
     cocotb.start_soon(_monitor())
@@ -1225,7 +1223,7 @@ async def _case_latency_qd1(dut, dev, test, mode: str = "rd"):
                 dut._log.debug(
                     f"LATMON items={it} outst={int(dut.lat_outstanding_r.value)} "
                     f"start={int(dut.lat_start_event_s.value)} opstat={int(dut.core_op_stat_vld.value)} "
-                    f"wr_sof={int(dut.NVME_WR_MFB_SOF.value)} wr_eof={int(dut.NVME_WR_MFB_EOF.value)} "
+                    f"wr_sof={int(dut.NVME_WR_MFB_SOF[0].value)} wr_eof={int(dut.NVME_WR_MFB_EOF[0].value)} "
                     f"wr_src={int(dut.NVME_WR_MFB_SRC_RDY.value)} inframe={int(dut.lat_wr_in_frame_r.value)} "
                     f"wrgate={int(dut.lat_wr_issue_ok.value)} newfr={int(dut.lat_wr_new_frame_s.value)} "
                     f"rdvld={int(dut.NVME_RD_REQ_VLD.value)} mode={int(dut.lat_meas_mode.value)}")
@@ -1244,7 +1242,7 @@ async def _case_latency_qd1(dut, dev, test, mode: str = "rd"):
         snap = (
             f"items={items} outst={int(dut.lat_outstanding_r.value)} "
             f"start={int(dut.lat_start_event_s.value)} opstat={int(dut.core_op_stat_vld.value)} "
-            f"wr_sof={int(dut.NVME_WR_MFB_SOF.value)} wr_eof={int(dut.NVME_WR_MFB_EOF.value)} "
+            f"wr_sof={int(dut.NVME_WR_MFB_SOF[0].value)} wr_eof={int(dut.NVME_WR_MFB_EOF[0].value)} "
             f"wr_src={int(dut.NVME_WR_MFB_SRC_RDY.value)} wr_dst={int(dut.NVME_WR_MFB_DST_RDY.value)} "
             f"inframe={int(dut.lat_wr_in_frame_r.value)} wrgate={int(dut.lat_wr_issue_ok.value)} "
             f"rdvld={int(dut.NVME_RD_REQ_VLD.value)} rdrdy={int(dut.NVME_RD_REQ_RDY.value)}"

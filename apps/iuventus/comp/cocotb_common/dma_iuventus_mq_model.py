@@ -20,7 +20,7 @@ from cocotbext.ofm.mfb.drivers import MFBDriver
 from cocotbext.ofm.mfb.monitors import MFBMonitor
 from cocotbext.ofm.mfb.transaction import MfbTransactionWithMeta
 
-from endpoint_view import EndpointView
+from endpoint_view import EndpointView, endpoint_views
 from iuventus_data_check import pattern_word
 
 SECT = 512
@@ -139,8 +139,9 @@ class MultiQueueDmaModel:
         self._drivers = [MFBDriver(EndpointView(dut, ep), "NVME_RD_MFB", clk, mfb_params=rd_params,
                                    idle_generator=OnOffIdleGenerator(self._gap_gen()) if drain_gaps else IdleGenerator())
                          for ep in range(endpoints)]
-        self._wr_mon = MFBMonitor(dut, "NVME_WR_MFB", clk, mfb_params=wr_params, trans_type=MfbTransactionWithMeta)
-        self._wr_mon.add_callback(self._on_wr_frame)
+        for ep, view in enumerate(endpoint_views(dut, "NVME_WR_MFB")):
+            mon = MFBMonitor(view, "NVME_WR_MFB", clk, mfb_params=wr_params, trans_type=MfbTransactionWithMeta)
+            mon.add_callback(lambda trans, ep=ep: self._on_wr_frame(trans, ep))
         cocotb.start_soon(self._main_loop())
 
     # -------------------------------------------------------------------------------------------
@@ -179,9 +180,10 @@ class MultiQueueDmaModel:
                 and not any(self._lost) and all(not d.pending for d in self._drivers))
 
     # -------------------------------------------------------------------------------------------
-    def _on_wr_frame(self, trans):
+    def _on_wr_frame(self, trans, ep):
         meta = int(trans.meta)
         qid = (meta >> SQE_LBA_PTR_W) & ((1 << self.qid_w) - 1)
+        assert self.queue_ep(qid) == ep, f"a frame of queue {qid} came out on endpoint {ep}"
         lba = meta & ((1 << SQE_LBA_PTR_W) - 1)
         data = bytes(trans.data)
         for i in range(len(data) // SECT):
@@ -317,7 +319,8 @@ class MultiQueueDmaModel:
                 self.page_bound_cycles += page_bound
             self._drive("NVME_RD_REQ_CID_VLD", cid_vld)
             self._drive("NVME_RD_REQ_RDY", rdy)
-            self._drive("NVME_WR_MFB_DST_RDY", int(self.rng.random() < self.wr_rdy_prob))
+            self._drive("NVME_WR_MFB_DST_RDY",
+                        sum((self.rng.random() < self.wr_rdy_prob) << ep for ep in range(self.neps)))
 
             await ReadOnly()
             self._npages_all = [_as_int(h.value) for h in self._npages_h]

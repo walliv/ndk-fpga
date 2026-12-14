@@ -6,11 +6,12 @@
 
 # Emit the built architecture's node set: the TEST, GROUPBY and FILE register maps share nothing,
 # so the wrong layout would hand software addresses that decode to something else.
-proc dts_application {DTS base arch_type} {
+proc dts_application {DTS base arch_type pcie_eps} {
     upvar 1 $DTS dts
 
     set mfb_gen_base     [expr $base + 0x100]
     set data_logger_base [expr $base + 0x200]
+    set mfb_gen1_base    [expr $base + 0x300]
 
     # The host library opens the shell by its compatible; the node spans the whole 32 MiB window.
     if {$arch_type eq "FILE"} {
@@ -36,6 +37,10 @@ proc dts_application {DTS base arch_type} {
             dts_appendprop_comp_node dts $base 0x100 "ziti,iuventus_test_ctrl"
         }
         append dts [dts_mfb_generator $mfb_gen_base "nvme_wr_data_gen"]
+        # Endpoint 1's own generator; software tells the two apart by their order here.
+        if {$pcie_eps > 1} {
+            append dts [dts_mfb_generator $mfb_gen1_base "nvme_wr_data_gen_1"]
+        }
         append dts [data_logger $data_logger_base 0 "latency_meter"]
     }
 }
@@ -49,7 +54,7 @@ proc dts_iuventus_main_mi {DTS pcie_eps pcie_debug_en pcie_endpoint_mode pcie_mo
     # MI test space
     append ret [dts_mi_test_space "mi_test_space" $NdkCore::ADDR_TEST_SPACE]
 
-    dts_application ret $NdkCore::ADDR_USERAPP $usr_core_arch
+    dts_application ret $NdkCore::ADDR_USERAPP $usr_core_arch $pcie_eps
 
     # PCIe Debug
     if {$pcie_debug_en} {

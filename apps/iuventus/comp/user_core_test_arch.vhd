@@ -20,6 +20,14 @@ architecture TEST of USER_CORE is
     -- At NUM_QUEUES = 1, QID_W is 1 bit but every QID signal below is forced to 0, so the design
     -- behaves as a single-queue one.
     constant QID_W              : natural := maximum(1, log2(NUM_QUEUES));
+    -- Queues each endpoint serves, and the number of write frames that can start in one cycle.
+    constant QPE                : natural := NUM_QUEUES / PCIE_ENDPOINTS;
+    constant WR_SLOTS           : natural := PCIE_ENDPOINTS*DMA_MFB_REGIONS;
+
+    constant WR_DATA_W          : natural := DMA_MFB_REGIONS*DMA_MFB_REGION_SIZE*DMA_MFB_BLOCK_SIZE*DMA_MFB_ITEM_WIDTH;
+    constant WR_META_W          : natural := DMA_MFB_REGIONS*(SQE_LBA_PTR_W + QID_W);
+    constant WR_SOF_POS_W       : natural := DMA_MFB_REGIONS*maximum(1, log2(DMA_MFB_REGION_SIZE));
+    constant WR_EOF_POS_W       : natural := DMA_MFB_REGIONS*log2(DMA_MFB_REGION_SIZE*DMA_MFB_BLOCK_SIZE);
 
     -- Core-side halves of the DMA interfaces; user_core_if_pipe_i sits between these and the ports.
     signal core_rst             : std_logic;
@@ -42,14 +50,15 @@ architecture TEST of USER_CORE is
     signal core_rd_mfb_eof_pos  : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS*log2(DMA_MFB_REGION_SIZE*DMA_MFB_BLOCK_SIZE)-1 downto 0);
     signal core_rd_mfb_src_rdy  : std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
     signal core_rd_mfb_dst_rdy  : std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
-    signal core_wr_mfb_data     : std_logic_vector(DMA_MFB_REGIONS*DMA_MFB_REGION_SIZE*DMA_MFB_BLOCK_SIZE*DMA_MFB_ITEM_WIDTH-1 downto 0);
-    signal core_wr_mfb_meta     : std_logic_vector(DMA_MFB_REGIONS*(SQE_LBA_PTR_W + QID_W)-1 downto 0);
-    signal core_wr_mfb_sof      : std_logic_vector(DMA_MFB_REGIONS-1 downto 0);
-    signal core_wr_mfb_eof      : std_logic_vector(DMA_MFB_REGIONS-1 downto 0);
-    signal core_wr_mfb_sof_pos  : std_logic_vector(DMA_MFB_REGIONS*maximum(1, log2(DMA_MFB_REGION_SIZE))-1 downto 0);
-    signal core_wr_mfb_eof_pos  : std_logic_vector(DMA_MFB_REGIONS*log2(DMA_MFB_REGION_SIZE*DMA_MFB_BLOCK_SIZE)-1 downto 0);
-    signal core_wr_mfb_src_rdy  : std_logic;
-    signal core_wr_mfb_dst_rdy  : std_logic;
+    -- One write stream per DMA endpoint, each fed by that endpoint's own generator.
+    signal core_wr_mfb_data     : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(WR_DATA_W-1 downto 0);
+    signal core_wr_mfb_meta     : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(WR_META_W-1 downto 0);
+    signal core_wr_mfb_sof      : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS-1 downto 0);
+    signal core_wr_mfb_eof      : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS-1 downto 0);
+    signal core_wr_mfb_sof_pos  : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(WR_SOF_POS_W-1 downto 0);
+    signal core_wr_mfb_eof_pos  : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(WR_EOF_POS_W-1 downto 0);
+    signal core_wr_mfb_src_rdy  : std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
+    signal core_wr_mfb_dst_rdy  : std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
 
     -- Register stages on each interface, and the per-queue request buffer backing the credits.
     constant IF_PIPE_STAGES     : natural := 4;
@@ -63,12 +72,15 @@ architecture TEST of USER_CORE is
     constant GEN_LENGTH_WIDTH   : natural := 18;
 
     constant ADDR_LENGTH        : natural := 8;   -- decode 0x00..0xFC (integrity regs live at 0x30..0x54)
-    constant MI_SPLIT_PORTS     : natural := 3;
-    constant MI_SPLIT_BASES     : slv_array_t(MI_SPLIT_PORTS-1 downto 0)(MI_WIDTH-1 downto 0) := (
+    constant MI_SPLIT_PORTS     : natural := 2 + PCIE_ENDPOINTS;
+    -- Sliced below, so the second generator's window exists only with a second endpoint.
+    constant MI_SPLIT_BASES_ALL : slv_array_t(3 downto 0)(MI_WIDTH-1 downto 0) := (
         0 => X"00000000",                         -- Control and Status Registers
-        1 => X"00000100",                         -- MFB Generator
-        2 => X"00000200"                          -- Data Logger for latency meter
+        1 => X"00000100",                         -- MFB Generator of endpoint 0
+        2 => X"00000200",                         -- Data Logger for latency meter
+        3 => X"00000300"                          -- MFB Generator of endpoint 1
         );
+    constant MI_SPLIT_BASES     : slv_array_t(MI_SPLIT_PORTS-1 downto 0)(MI_WIDTH-1 downto 0) := MI_SPLIT_BASES_ALL(MI_SPLIT_PORTS-1 downto 0);
     constant MI_SPLIT_ADDR_MASK : std_logic_vector(MI_WIDTH -1 downto 0) := X"00000700";
 
     -- MI Asynchronous crossing
@@ -125,8 +137,8 @@ architecture TEST of USER_CORE is
     signal rd_mfb_qid_reg          : std_logic_vector(QID_W -1 downto 0);
     signal rd_mfb_cid_reg          : std_logic_vector(CQ_ENTRY_CMD_ID_W -1 downto 0);
     signal rd_mfb_id_vld_reg       : std_logic;
-    signal wr_mfb_pkt_cnt_reg      : unsigned(15 downto 0);
-    signal wr_mfb_word_cnt_reg     : unsigned(15 downto 0);
+    signal wr_mfb_pkt_cnt_reg      : u_array_t(PCIE_ENDPOINTS-1 downto 0)(15 downto 0);
+    signal wr_mfb_word_cnt_reg     : u_array_t(PCIE_ENDPOINTS-1 downto 0)(15 downto 0);
 
     -- Periodic RD MFB hold (stress knob, 0x80 period / 0x84 length in DMA_CLK cycles): read
     -- streams are refused for the first LEN cycles of every PERIOD, so completed reads pile up in
@@ -165,25 +177,43 @@ architecture TEST of USER_CORE is
     -- may retarget the checker at run time, so this is a live mux select, not a constant.
     signal checker_ep_s      : natural range 0 to PCIE_ENDPOINTS -1;
 
-    -- MFB Generator outputs
-    signal gen_mfb_sof     : std_logic_vector(NVME_WR_MFB_SOF'range);
-    signal gen_mfb_eof     : std_logic_vector(NVME_WR_MFB_EOF'range);
-    signal gen_mfb_sof_pos : std_logic_vector(DMA_MFB_REGIONS*log2(DMA_MFB_REGION_SIZE*GEN_BLOCK_SPLIT) -1 downto 0);
-    signal gen_mfb_eof_pos : std_logic_vector(NVME_WR_MFB_EOF_POS'range);
-    signal gen_mfb_src_rdy : std_logic;
-    signal gen_mfb_dst_rdy : std_logic;
+    -- MFB Generator outputs, one generator per endpoint
+    signal gen_mfb_sof     : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS-1 downto 0);
+    signal gen_mfb_eof     : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS-1 downto 0);
+    signal gen_mfb_sof_pos : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS*log2(DMA_MFB_REGION_SIZE*GEN_BLOCK_SPLIT)-1 downto 0);
+    signal gen_mfb_eof_pos : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(WR_EOF_POS_W-1 downto 0);
+    signal gen_mfb_src_rdy : std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
+    signal gen_mfb_dst_rdy : std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
 
-    -- MFB_GENERATOR_MI32's round-robin channel (CHANNELS_WIDTH=QID_W) is the target QID; its per-
+    -- MFB_GENERATOR_MI32's round-robin channel (CHANNELS_WIDTH=QID_W) is the target queue; its per-
     -- region meta is threaded through MFB_RECONFIGURATOR alongside the frame data so the channel
     -- stays aligned with a re-timed/FIFO-buffered frame.
-    signal gen_mfb_meta          : std_logic_vector(DMA_MFB_REGIONS*(QID_W + GEN_LENGTH_WIDTH) -1 downto 0);
-    signal gen_mfb_qid           : std_logic_vector(DMA_MFB_REGIONS*QID_W -1 downto 0);
-    signal gen_nvme_wr_qid       : std_logic_vector(DMA_MFB_REGIONS*QID_W -1 downto 0);
-    -- Same as gen_nvme_wr_qid but forced to 0 when NUM_QUEUES = 1.
-    signal gen_nvme_wr_qid_mskd  : std_logic_vector(DMA_MFB_REGIONS*QID_W -1 downto 0);
+    signal gen_mfb_meta          : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS*(QID_W + GEN_LENGTH_WIDTH) -1 downto 0);
+    signal gen_mfb_qid           : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS*QID_W -1 downto 0);
+    signal gen_nvme_wr_qid       : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS*QID_W -1 downto 0);
+    -- The queue each channel stands for, see gen_wr_qid_f.
+    signal gen_nvme_wr_qid_mskd  : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS*QID_W -1 downto 0);
     -- LBA-pointer part of the write meta (unchanged generator/checker addressing logic).
-    type   wr_meta_lba_arr_t is array (0 to DMA_MFB_REGIONS -1) of std_logic_vector(SQE_LBA_PTR_W -1 downto 0);
+    type   wr_meta_lba_arr_t is array (0 to WR_SLOTS -1) of std_logic_vector(SQE_LBA_PTR_W -1 downto 0);
     signal gen_wr_meta_lba       : wr_meta_lba_arr_t;
+
+    -- An endpoint's generator counts that endpoint's own queues from 0, so whatever channel range
+    -- software sets, no frame can name a queue of the other endpoint.
+    function gen_wr_qid_f (ep : natural; channel : std_logic_vector) return std_logic_vector is
+    begin
+        if (PCIE_ENDPOINTS = 1 and NUM_QUEUES > 1) then
+            return channel;
+        end if;
+        return std_logic_vector(to_unsigned(ep*QPE + to_integer(unsigned(channel)) mod QPE, QID_W));
+    end function;
+
+    function gen_mi_port_f (ep : natural) return natural is
+    begin
+        if (ep = 0) then
+            return 1;
+        end if;
+        return 2 + ep;
+    end function;
 
     function gen_wr_mfb_data (
         pkt_cnt : unsigned(15 downto 0);
@@ -191,7 +221,7 @@ architecture TEST of USER_CORE is
         sof      : std_logic_vector;
         eof      : std_logic_vector
     ) return std_logic_vector is
-        variable ret_data  : std_logic_vector(NVME_WR_MFB_DATA'range);
+        variable ret_data  : std_logic_vector(WR_DATA_W-1 downto 0);
         variable tile_idx  : unsigned(7 downto 0);
         variable dyn_byte  : unsigned(7 downto 0);
         variable flag_byte : unsigned(7 downto 0);
@@ -206,7 +236,7 @@ architecture TEST of USER_CORE is
             flag_byte := flag_byte or X"40";
         end if;
 
-        for byte_idx in 0 to (core_wr_mfb_data'length/8) - 1 loop
+        for byte_idx in 0 to WR_DATA_W/8 - 1 loop
             tile_idx := to_unsigned(byte_idx/8, tile_idx'length);
 
             case (byte_idx mod 8) is
@@ -305,15 +335,19 @@ architecture TEST of USER_CORE is
     signal lat_outstanding_r    : std_logic;
     -- '1' between an accepted write SOF and its EOF. The write gate may only withhold at a frame
     -- boundary -- deasserting SRC_RDY mid-frame would stall a partially-transferred frame.
-    signal lat_wr_in_frame_r    : std_logic;
-    signal lat_wr_issue_ok      : std_logic;
+    signal lat_wr_in_frame_r    : std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
+    signal lat_wr_issue_ok      : std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
     -- Registered "the meter still holds a pair". lat_wr_issue_ok fans out to every SRL enable of
     -- the write pipe, so the meter's own FIFO status must not reach that net directly -- one net
     -- from the meter to the pipe cannot make both hops in a period.
     signal lat_meas_fifo_ne_r   : std_logic;
-    signal lat_wr_new_frame_s   : std_logic;
+    signal lat_wr_new_frame_s   : std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
     -- The meter's own START_EVENT, shared with the interlock so both count the same thing.
     signal lat_start_event_s    : std_logic;
+    -- Latency mode: what keeps endpoint ep's next write back, see lat_wr_issue_g.
+    signal lat_wr_busy_s        : std_logic_vector(PCIE_ENDPOINTS downto 0);
+    -- A write frame's first beat accepted, per endpoint.
+    signal lat_wr_start_s       : std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
     signal tst_trigg            : std_logic;
     signal tst_iterations_reg   : std_logic_vector(31 downto 0);
     signal tst_sel_reg          : std_logic_vector(1 downto 0);
@@ -334,8 +368,11 @@ architecture TEST of USER_CORE is
     type   seq_cand_arr_t is array (0 to NUM_QUEUES -1) of seq_cand_q_t;
     type   seq_sel_arr_t is array (0 to NUM_QUEUES -1) of natural range 0 to SEQ_CANDS -1;
     signal rd_lba_inc_nxt       : unsigned(core_rd_req_lba_num'length downto 0);
-    signal seq_ofs_r            : seq_ofs_arr_t;
-    signal seq_ofs_fold_r       : seq_ofs_fold_arr_t;
+    -- Per endpoint, as each generator has its own frame length.
+    type   seq_ofs_ep_t is array (0 to PCIE_ENDPOINTS -1) of seq_ofs_arr_t;
+    type   seq_ofs_fold_ep_t is array (0 to PCIE_ENDPOINTS -1) of seq_ofs_fold_arr_t;
+    signal seq_ofs_r            : seq_ofs_ep_t;
+    signal seq_ofs_fold_r       : seq_ofs_fold_ep_t;
     signal seq_cand             : seq_cand_arr_t;
     signal seq_sel              : seq_sel_arr_t;
     signal seq_load             : std_logic;
@@ -354,8 +391,8 @@ architecture TEST of USER_CORE is
     signal tst_addr_q           : tst_addr_arr_t;
 
     -- Random stream: a 64-bit LFSR, the address from its low bits (32 would cap it at 2 TiB). Each
-    -- accept takes its own draw: slot 0 the read, slot r+1 write region r, one of each per cycle.
-    constant RAND_SLOTS         : natural := 1 + DMA_MFB_REGIONS;
+    -- accept takes its own draw: slot 0 the read, slot w+1 write slot w, one of each per cycle.
+    constant RAND_SLOTS         : natural := 1 + WR_SLOTS;
     -- Steps between draws: a whole register, so consecutive draws share no state bit.
     constant LFSR_LEAP          : natural := 64;
     constant LFSR_SEED          : std_logic_vector(63 downto 0) := "0000110101100111000010000110101100001101011001110000100001101011";
@@ -365,7 +402,7 @@ architecture TEST of USER_CORE is
     type     lfsr_slot_arr_t is array (0 to RAND_SLOTS -1) of std_logic_vector(63 downto 0);
     type     lfsr_cand_arr_t is array (0 to 2*RAND_SLOTS -1) of std_logic_vector(63 downto 0);
     type     rand_draw_arr_t is array (0 to RAND_SLOTS -1) of std_logic_vector(ADDR_CNTR_WIDTH -1 downto 0);
-    type     wr_addr_arr_t is array (0 to DMA_MFB_REGIONS -1) of std_logic_vector(ADDR_CNTR_WIDTH -1 downto 0);
+    type     wr_addr_arr_t is array (0 to WR_SLOTS -1) of std_logic_vector(ADDR_CNTR_WIDTH -1 downto 0);
 
     -- One step of LFSR_SIMPLE_RANDOM_GEN at DATA_WIDTH 64 (XNOR taps 64, 63, 61, 60), which this
     -- register replaced: that component steps at most once a cycle.
@@ -478,14 +515,14 @@ architecture TEST of USER_CORE is
     signal chk_op_err     : std_logic;
 
     -- Checker datapath (write side) and read request.
-    signal chk_wr_data        : std_logic_vector(core_wr_mfb_data'range);
+    signal chk_wr_data        : std_logic_vector(WR_DATA_W-1 downto 0);
     -- LBA-only meta (matches IUVENTUS_INTEGRITY_CHECKER's fixed LBA_PTR_W=64 WR_MFB_META port);
     -- the QID (checker_qid) is appended separately when assembling core_wr_mfb_meta below.
     signal chk_wr_meta        : std_logic_vector(63 downto 0);
-    signal chk_wr_sof         : std_logic_vector(core_wr_mfb_sof'range);
-    signal chk_wr_eof         : std_logic_vector(core_wr_mfb_eof'range);
-    signal chk_wr_sof_pos     : std_logic_vector(core_wr_mfb_sof_pos'range);
-    signal chk_wr_eof_pos     : std_logic_vector(core_wr_mfb_eof_pos'range);
+    signal chk_wr_sof         : std_logic_vector(DMA_MFB_REGIONS-1 downto 0);
+    signal chk_wr_eof         : std_logic_vector(DMA_MFB_REGIONS-1 downto 0);
+    signal chk_wr_sof_pos     : std_logic_vector(WR_SOF_POS_W-1 downto 0);
+    signal chk_wr_eof_pos     : std_logic_vector(WR_EOF_POS_W-1 downto 0);
     signal chk_wr_src_rdy     : std_logic;
     signal chk_rd_req_lba_ptr : std_logic_vector(63 downto 0);
     signal chk_rd_req_lba_num : std_logic_vector(7 downto 0);
@@ -493,32 +530,32 @@ architecture TEST of USER_CORE is
     signal chk_rd_mfb_dst_rdy : std_logic;
 
     -- Throughput-generator write path (formerly wired straight to the entity WR MFB outputs).
-    signal gen_nvme_wr_sof     : std_logic_vector(core_wr_mfb_sof'range);
-    signal gen_nvme_wr_eof     : std_logic_vector(core_wr_mfb_eof'range);
-    signal gen_nvme_wr_sof_pos : std_logic_vector(core_wr_mfb_sof_pos'range);
-    signal gen_nvme_wr_eof_pos : std_logic_vector(core_wr_mfb_eof_pos'range);
-    signal gen_nvme_wr_src_rdy : std_logic;
-    signal gen_nvme_wr_dst_rdy : std_logic;
+    signal gen_nvme_wr_sof     : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS-1 downto 0);
+    signal gen_nvme_wr_eof     : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS-1 downto 0);
+    signal gen_nvme_wr_sof_pos : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(WR_SOF_POS_W-1 downto 0);
+    signal gen_nvme_wr_eof_pos : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(WR_EOF_POS_W-1 downto 0);
+    signal gen_nvme_wr_src_rdy : std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
+    signal gen_nvme_wr_dst_rdy : std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
     signal gen_nvme_rd_req_vld : std_logic;
-    -- Per-region write-frame accept at mfb_wr_pipe_i's RX handshake. Per region because several
-    -- regions of one word can each start a frame, each with its own QID.
-    signal gen_nvme_wr_accept  : std_logic_vector(DMA_MFB_REGIONS -1 downto 0);
-    -- Number of LBAs one generated write frame covers.
-    signal wr_frame_lba_cnt    : unsigned(WR_LBA_CNT_W -1 downto 0);
+    -- Write-frame accept at mfb_wr_pipe_i's RX handshake, region r of endpoint ep in slot
+    -- ep*DMA_MFB_REGIONS + r: each can start a frame in the same cycle, with its own QID.
+    signal gen_nvme_wr_accept  : std_logic_vector(WR_SLOTS -1 downto 0);
+    -- Number of LBAs one write frame of each endpoint's generator covers.
+    signal wr_frame_lba_cnt    : u_array_t(PCIE_ENDPOINTS-1 downto 0)(WR_LBA_CNT_W -1 downto 0);
 
     -- Registered stage between MFB_RECONFIGURATOR and the WR MFB outputs: core_wr_mfb_dst_rdy is
     -- driven combinationally from deep inside the DMA.
-    signal pip_nvme_wr_sof     : std_logic_vector(core_wr_mfb_sof'range);
-    signal pip_nvme_wr_eof     : std_logic_vector(core_wr_mfb_eof'range);
-    signal pip_nvme_wr_sof_pos : std_logic_vector(core_wr_mfb_sof_pos'range);
-    signal pip_nvme_wr_eof_pos : std_logic_vector(core_wr_mfb_eof_pos'range);
-    signal pip_nvme_wr_src_rdy : std_logic;
-    signal pip_nvme_wr_dst_rdy : std_logic;
+    signal pip_nvme_wr_sof     : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS-1 downto 0);
+    signal pip_nvme_wr_eof     : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS-1 downto 0);
+    signal pip_nvme_wr_sof_pos : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(WR_SOF_POS_W-1 downto 0);
+    signal pip_nvme_wr_eof_pos : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(WR_EOF_POS_W-1 downto 0);
+    signal pip_nvme_wr_src_rdy : std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
+    signal pip_nvme_wr_dst_rdy : std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
     -- Write meta rides THROUGH the pipe so the LBA stays aligned with its own frame: it is sourced
     -- from a separate address register, so leaving it unpiped would pair a delayed SOF with an
     -- already-advanced LBA.
-    signal gen_wr_meta_full    : std_logic_vector(DMA_MFB_REGIONS*(SQE_LBA_PTR_W + QID_W) -1 downto 0);
-    signal pip_wr_meta         : std_logic_vector(DMA_MFB_REGIONS*(SQE_LBA_PTR_W + QID_W) -1 downto 0);
+    signal gen_wr_meta_full    : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS*(SQE_LBA_PTR_W + QID_W) -1 downto 0);
+    signal pip_wr_meta         : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(DMA_MFB_REGIONS*(SQE_LBA_PTR_W + QID_W) -1 downto 0);
 
     -- ---- Line-rate read-data checker (DATA_CHECK, see data_check_g) ------------------------------
     -- Pattern word: qid & sector & word index in the sector, MSB first, so a read proves its drive and block.
@@ -548,7 +585,7 @@ architecture TEST of USER_CORE is
 
     -- Tied off outside data_check_g, so the generator and address paths below stay as they were.
     signal dc_pat_wr_en   : std_logic;
-    signal dc_wr_pat_data : std_logic_vector(core_wr_mfb_data'range);
+    signal dc_wr_pat_data : slv_array_t(PCIE_ENDPOINTS-1 downto 0)(WR_DATA_W-1 downto 0);
     signal dc_addr_mask   : std_logic_vector(ADDR_CNTR_WIDTH -1 downto 0);
     signal dc_mi_drd      : std_logic_vector(MI_WIDTH -1 downto 0);
 
@@ -1053,8 +1090,7 @@ begin
     -- Latency mode allows one op at a time: gating only on SQ room would let a run issue until the
     -- pool empties without retiring its count, so tst_finished never asserts. An accept beats a
     -- same-cycle completion (which belongs to the PREVIOUS op).
-    lat_start_event_s   <= ((or core_wr_mfb_sof) and core_wr_mfb_src_rdy and core_wr_mfb_dst_rdy) or
-                           rd_req_accepted_s;
+    lat_start_event_s   <= (or lat_wr_start_s) or rd_req_accepted_s;
 
     lat_outstanding_p : process (DMA_CLK) is
     begin
@@ -1069,25 +1105,29 @@ begin
         end if;
     end process;
 
-    lat_wr_in_frame_p : process (DMA_CLK) is
-    begin
-        if (rising_edge(DMA_CLK)) then
-            if (core_rst = '1' or data_logger_rst = '1') then
-                lat_wr_in_frame_r <= '0';
-            elsif (core_wr_mfb_src_rdy = '1' and core_wr_mfb_dst_rdy = '1') then
-                if ((or core_wr_mfb_eof) = '1') then
-                    lat_wr_in_frame_r <= '0';
-                elsif ((or core_wr_mfb_sof) = '1') then
-                    lat_wr_in_frame_r <= '1';
+    lat_wr_in_frame_g : for ep in 0 to PCIE_ENDPOINTS-1 generate
+        lat_wr_start_s(ep) <= (or core_wr_mfb_sof(ep)) and core_wr_mfb_src_rdy(ep) and core_wr_mfb_dst_rdy(ep);
+
+        lat_wr_in_frame_p : process (DMA_CLK) is
+        begin
+            if (rising_edge(DMA_CLK)) then
+                if (core_rst = '1' or data_logger_rst = '1') then
+                    lat_wr_in_frame_r(ep) <= '0';
+                elsif (core_wr_mfb_src_rdy(ep) = '1' and core_wr_mfb_dst_rdy(ep) = '1') then
+                    if ((or core_wr_mfb_eof(ep)) = '1') then
+                        lat_wr_in_frame_r(ep) <= '0';
+                    elsif ((or core_wr_mfb_sof(ep)) = '1') then
+                        lat_wr_in_frame_r(ep) <= '1';
+                    end if;
                 end if;
             end if;
-        end if;
-    end process;
+        end process;
 
-    -- Block ONLY a new frame's first beat. lat_wr_in_frame_r is set the cycle AFTER SOF, so
-    -- gating on it stalls the beat after SOF and lets a frame start that cannot finish. Deciding
-    -- from the offered beat's own SOF makes this pure frame admission.
-    lat_wr_new_frame_s <= '1' when (lat_wr_in_frame_r = '0' and (or pip_nvme_wr_sof) = '1') else '0';
+        -- Block ONLY a new frame's first beat. lat_wr_in_frame_r is set the cycle AFTER SOF, so
+        -- gating on it stalls the beat after SOF and lets a frame start that cannot finish. Deciding
+        -- from the offered beat's own SOF makes this pure frame admission.
+        lat_wr_new_frame_s(ep) <= '1' when (lat_wr_in_frame_r(ep) = '0' and (or pip_nvme_wr_sof(ep)) = '1') else '0';
+    end generate;
 
     lat_meas_fifo_ne_p : process (DMA_CLK) is
     begin
@@ -1105,9 +1145,13 @@ begin
     -- lat_outstanding_r stays unregistered: it covers the cycle the FIFO status rises in, so the
     -- registered FIFO term can only release the gate late, never early. Registering it too would
     -- let a single-beat frame over-issue.
-    lat_wr_issue_ok    <= '0' when (lat_meas_mode = '1' and lat_wr_new_frame_s = '1' and
-                                    (lat_outstanding_r = '1' or lat_meas_fifo_ne_r = '1')) else
- '1';
+    lat_wr_busy_s(0) <= lat_outstanding_r or lat_meas_fifo_ne_r;
+
+    lat_wr_issue_g : for ep in 0 to PCIE_ENDPOINTS-1 generate
+        lat_wr_issue_ok(ep) <= not (lat_meas_mode and lat_wr_new_frame_s(ep) and lat_wr_busy_s(ep));
+        -- A lower endpoint offering a frame keeps the higher ones back, so two never start at once.
+        lat_wr_busy_s(ep+1) <= lat_wr_busy_s(ep) or (lat_wr_new_frame_s(ep) and pip_nvme_wr_src_rdy(ep));
+    end generate;
 
     -- Both terms are needed: the register closes the accept-to-STATUS gap, the FIFO term holds
     -- issue off until the meter has actually drained the pair.
@@ -1126,39 +1170,61 @@ begin
     -- Write meta per region: [QID (high QID_W bits) | LBA_PTR (low SQE_LBA_PTR_W bits)]. Each
     -- region carries its own QID, so it must take that queue's address -- one shared LBA would put
     -- every region of a beat on the same block.
-    nvme_wr_mfb_meta_g : for r in 0 to DMA_MFB_REGIONS -1 generate
-        -- A random write takes its region's own draw, never the one a same-cycle read takes.
-        tst_addr_wr(r) <= (std_logic_vector(seq_addr_cntr(seq_idx_f(unsigned(
-                              gen_nvme_wr_qid_mskd((r+1)*QID_W -1 downto r*QID_W))))) and dc_addr_mask)
-                          when tst_sel_reg(0) = '0' else
-                          (rand_draw(r + 1) and dc_addr_mask);
+    nvme_wr_mfb_ep_g : for ep in 0 to PCIE_ENDPOINTS-1 generate
+        nvme_wr_mfb_meta_g : for r in 0 to DMA_MFB_REGIONS -1 generate
+            constant SLOT  : natural := ep*DMA_MFB_REGIONS + r;
+            signal   qid_s : std_logic_vector(QID_W -1 downto 0);
+        begin
+            -- A random write takes its slot's own draw, never the one a same-cycle read takes.
+            qid_s             <= gen_nvme_wr_qid_mskd(ep)((r+1)*QID_W -1 downto r*QID_W);
+            tst_addr_wr(SLOT) <= (std_logic_vector(seq_addr_cntr(seq_idx_f(unsigned(qid_s)))) and dc_addr_mask) when (tst_sel_reg(0) = '0') else
+                                 (rand_draw(SLOT + 1) and dc_addr_mask);
 
-        gen_wr_meta_lba(r) <= nvme_wr_req_lba_ptr_reg when (tst_finished = '1' and contig_test = '0') else
-                              std_logic_vector(resize(unsigned(tst_addr_wr(r)), core_rd_req_lba_ptr'length));
+            gen_wr_meta_lba(SLOT) <= nvme_wr_req_lba_ptr_reg when (tst_finished = '1' and contig_test = '0') else
+                                     std_logic_vector(resize(unsigned(tst_addr_wr(SLOT)), core_rd_req_lba_ptr'length));
 
-        gen_wr_meta_full((r+1)*(SQE_LBA_PTR_W + QID_W) -1 downto r*(SQE_LBA_PTR_W + QID_W)) <=
-                                                                                               gen_nvme_wr_qid_mskd((r+1)*QID_W -1 downto r*QID_W) & gen_wr_meta_lba(r);
+            gen_wr_meta_full(ep)((r+1)*(SQE_LBA_PTR_W + QID_W) -1 downto r*(SQE_LBA_PTR_W + QID_W)) <= qid_s & gen_wr_meta_lba(SLOT);
 
-        core_wr_mfb_meta((r+1)*(SQE_LBA_PTR_W + QID_W) -1 downto r*(SQE_LBA_PTR_W + QID_W)) <=
-            (checker_qid & chk_wr_meta) when (integ_en = '1') else
-            pip_wr_meta((r+1)*(SQE_LBA_PTR_W + QID_W) -1 downto r*(SQE_LBA_PTR_W + QID_W));
+            core_wr_mfb_meta(ep)((r+1)*(SQE_LBA_PTR_W + QID_W) -1 downto r*(SQE_LBA_PTR_W + QID_W)) <= (checker_qid & chk_wr_meta) when (integ_en = '1') else
+                                                                                                       pip_wr_meta(ep)((r+1)*(SQE_LBA_PTR_W + QID_W) -1 downto r*(SQE_LBA_PTR_W + QID_W));
+        end generate;
+
+        -- Data is generated from the PIPED SOF/EOF rather than carried through the reconfigurator:
+        -- wr_mfb_data_cnt_p counts on the pipe's TX-side handshake, keeping counters and framing in
+        -- step.
+        core_wr_mfb_data(ep)    <= chk_wr_data when (integ_en = '1') else
+                                   dc_wr_pat_data(ep) when (dc_pat_wr_en = '1') else
+                                   gen_wr_mfb_data(wr_mfb_pkt_cnt_reg(ep), wr_mfb_word_cnt_reg(ep), pip_nvme_wr_sof(ep), pip_nvme_wr_eof(ep));
+        core_wr_mfb_sof(ep)     <= chk_wr_sof     when (integ_en = '1') else pip_nvme_wr_sof(ep);
+        core_wr_mfb_eof(ep)     <= chk_wr_eof     when (integ_en = '1') else pip_nvme_wr_eof(ep);
+        core_wr_mfb_sof_pos(ep) <= chk_wr_sof_pos when (integ_en = '1') else pip_nvme_wr_sof_pos(ep);
+        core_wr_mfb_eof_pos(ep) <= chk_wr_eof_pos when (integ_en = '1') else pip_nvme_wr_eof_pos(ep);
+        -- The checker writes one frame at a time, on the stream of its own queue's endpoint.
+        core_wr_mfb_src_rdy(ep) <= (pip_nvme_wr_src_rdy(ep) and lat_wr_issue_ok(ep)) when (integ_en = '0') else
+                                   chk_wr_src_rdy when (checker_ep_s = ep) else
+                                   '0';
+        -- Stall the generator's writes while the checker owns the bus, at the pipe's TX side so
+        -- back-pressure reaches the reconfigurator. The latency gate must reach TX_DST_RDY too:
+        -- masking only SRC_RDY lets a never-presented beat advance, orphaning the EOF.
+        pip_nvme_wr_dst_rdy(ep) <= (core_wr_mfb_dst_rdy(ep) and lat_wr_issue_ok(ep)) when (integ_en = '0') else '0';
+
+        wr_mfb_data_cnt_p : process (DMA_CLK)
+        begin
+            if (rising_edge(DMA_CLK)) then
+                if (core_rst = '1') then
+                    wr_mfb_pkt_cnt_reg(ep)  <= (others => '0');
+                    wr_mfb_word_cnt_reg(ep) <= (others => '0');
+                elsif ((core_wr_mfb_src_rdy(ep) = '1') and (core_wr_mfb_dst_rdy(ep) = '1')) then
+                    if ((or core_wr_mfb_eof(ep)) = '1') then
+                        wr_mfb_pkt_cnt_reg(ep)  <= wr_mfb_pkt_cnt_reg(ep) + 1;
+                        wr_mfb_word_cnt_reg(ep) <= (others => '0');
+                    else
+                        wr_mfb_word_cnt_reg(ep) <= wr_mfb_word_cnt_reg(ep) + 1;
+                    end if;
+                end if;
+            end if;
+        end process;
     end generate;
-
-    -- Data is generated from the PIPED SOF/EOF rather than carried through the reconfigurator:
-    -- wr_mfb_data_cnt_p counts on the pipe's TX-side handshake, keeping counters and framing in
-    -- step.
-    core_wr_mfb_data    <= chk_wr_data when (integ_en = '1') else
-                           dc_wr_pat_data when (dc_pat_wr_en = '1') else
-                           gen_wr_mfb_data(wr_mfb_pkt_cnt_reg, wr_mfb_word_cnt_reg, pip_nvme_wr_sof, pip_nvme_wr_eof);
-    core_wr_mfb_sof     <= chk_wr_sof     when (integ_en = '1') else pip_nvme_wr_sof;
-    core_wr_mfb_eof     <= chk_wr_eof     when (integ_en = '1') else pip_nvme_wr_eof;
-    core_wr_mfb_sof_pos <= chk_wr_sof_pos when (integ_en = '1') else pip_nvme_wr_sof_pos;
-    core_wr_mfb_eof_pos <= chk_wr_eof_pos when (integ_en = '1') else pip_nvme_wr_eof_pos;
-    core_wr_mfb_src_rdy <= chk_wr_src_rdy when (integ_en = '1') else (pip_nvme_wr_src_rdy and lat_wr_issue_ok);
-    -- Stall the generator's writes while the checker owns the bus, at the pipe's TX side so
-    -- back-pressure reaches the reconfigurator. The latency gate must reach TX_DST_RDY too:
-    -- masking only SRC_RDY lets a never-presented beat advance, orphaning the EOF.
-    pip_nvme_wr_dst_rdy <= (core_wr_mfb_dst_rdy and lat_wr_issue_ok) when (integ_en = '0') else '0';
 
     checker_ep_s <= queue_ep_f(to_integer(unsigned(checker_qid)), NUM_QUEUES, PCIE_ENDPOINTS);
 
@@ -1208,7 +1274,7 @@ begin
         WR_MFB_SOF_POS => chk_wr_sof_pos,
         WR_MFB_EOF_POS => chk_wr_eof_pos,
         WR_MFB_SRC_RDY => chk_wr_src_rdy,
-        WR_MFB_DST_RDY => core_wr_mfb_dst_rdy,
+        WR_MFB_DST_RDY => core_wr_mfb_dst_rdy(checker_ep_s),
 
         RD_REQ_LBA_PTR => chk_rd_req_lba_ptr,
         RD_REQ_LBA_NUM => chk_rd_req_lba_num,
@@ -1224,23 +1290,6 @@ begin
         RD_MFB_SRC_RDY => core_rd_mfb_src_rdy(checker_ep_s),
         RD_MFB_DST_RDY => chk_rd_mfb_dst_rdy
     );
-
-    wr_mfb_data_cnt_p : process (DMA_CLK)
-    begin
-        if (rising_edge(DMA_CLK)) then
-            if (core_rst = '1') then
-                wr_mfb_pkt_cnt_reg  <= (others => '0');
-                wr_mfb_word_cnt_reg <= (others => '0');
-            elsif ((core_wr_mfb_src_rdy = '1') and (core_wr_mfb_dst_rdy = '1')) then
-                if (unsigned(core_wr_mfb_eof) /= to_unsigned(0, core_wr_mfb_eof'length)) then
-                    wr_mfb_pkt_cnt_reg  <= wr_mfb_pkt_cnt_reg + 1;
-                    wr_mfb_word_cnt_reg <= (others => '0');
-                else
-                    wr_mfb_word_cnt_reg <= wr_mfb_word_cnt_reg + 1;
-                end if;
-            end if;
-        end if;
-    end process;
 
     read_from_regs_p : process (DMA_CLK)
         variable reg_sel_addr : std_logic_vector(7 downto 0);
@@ -1296,6 +1345,9 @@ begin
                     mi_split_drd(0)(16 + QID_W -1 downto 16)                <= rd_mfb_qid_reg;
                     mi_split_drd(0)(31)                                     <= rd_mfb_id_vld_reg;
 
+                -- Queues per endpoint (RO): how software splits a queue range over the write generators.
+                when x"6C" => mi_split_drd(0)                                                <= std_logic_vector(to_unsigned(QPE, MI_WIDTH));
+
                 -- Sequential-address readback (debug): 0x70 selects the queue, 0x74 shows its live
                 -- LBA.
                 when x"70" =>
@@ -1330,132 +1382,136 @@ begin
         end if;
     end process;
 
-    mfb_generator_i : entity work.MFB_GENERATOR_MI32
-    generic map (
-        REGIONS     => DMA_MFB_REGIONS,
-        REGION_SIZE => DMA_MFB_REGION_SIZE*GEN_BLOCK_SPLIT,
-        BLOCK_SIZE  => DMA_MFB_BLOCK_SIZE/GEN_BLOCK_SPLIT,
-        ITEM_WIDTH  => DMA_MFB_ITEM_WIDTH,
+    wr_gen_g : for ep in 0 to PCIE_ENDPOINTS-1 generate
+        constant MI_PORT : natural := gen_mi_port_f(ep);
+    begin
+        mfb_generator_i : entity work.MFB_GENERATOR_MI32
+        generic map (
+            REGIONS     => DMA_MFB_REGIONS,
+            REGION_SIZE => DMA_MFB_REGION_SIZE*GEN_BLOCK_SPLIT,
+            BLOCK_SIZE  => DMA_MFB_BLOCK_SIZE/GEN_BLOCK_SPLIT,
+            ITEM_WIDTH  => DMA_MFB_ITEM_WIDTH,
 
-        LENGTH_WIDTH   => GEN_LENGTH_WIDTH,
-        CHANNELS_WIDTH => QID_W,
+            LENGTH_WIDTH   => GEN_LENGTH_WIDTH,
+            CHANNELS_WIDTH => QID_W,
 
-        PKT_CNT_WIDTH => 64,
-        USE_PACP_ARCH => FALSE,
-        DEVICE        => DEVICE
-    )
-    port map (
-        CLK => DMA_CLK,
-        RST => core_rst,
+            PKT_CNT_WIDTH => 64,
+            USE_PACP_ARCH => FALSE,
+            DEVICE        => DEVICE
+        )
+        port map (
+            CLK => DMA_CLK,
+            RST => core_rst,
 
-        MI_ADDR => mi_split_addr(1),
-        MI_RD   => mi_split_rd(1),
-        MI_WR   => mi_split_wr(1),
-        MI_ARDY => mi_split_ardy(1),
-        MI_DWR  => mi_split_dwr(1),
-        MI_BE   => mi_split_be(1),
-        MI_DRD  => mi_split_drd(1),
-        MI_DRDY => mi_split_drdy(1),
+            MI_ADDR => mi_split_addr(MI_PORT),
+            MI_RD   => mi_split_rd(MI_PORT),
+            MI_WR   => mi_split_wr(MI_PORT),
+            MI_ARDY => mi_split_ardy(MI_PORT),
+            MI_DWR  => mi_split_dwr(MI_PORT),
+            MI_BE   => mi_split_be(MI_PORT),
+            MI_DRD  => mi_split_drd(MI_PORT),
+            MI_DRDY => mi_split_drdy(MI_PORT),
 
-        TX_MFB_DATA    => open,
-        TX_MFB_META    => gen_mfb_meta,
-        TX_MFB_SOF     => gen_mfb_sof,
-        TX_MFB_EOF     => gen_mfb_eof,
-        TX_MFB_SOF_POS => gen_mfb_sof_pos,
-        TX_MFB_EOF_POS => gen_mfb_eof_pos,
-        TX_MFB_SRC_RDY => gen_mfb_src_rdy,
-        TX_MFB_DST_RDY => gen_mfb_dst_rdy
-    );
+            TX_MFB_DATA    => open,
+            TX_MFB_META    => gen_mfb_meta(ep),
+            TX_MFB_SOF     => gen_mfb_sof(ep),
+            TX_MFB_EOF     => gen_mfb_eof(ep),
+            TX_MFB_SOF_POS => gen_mfb_sof_pos(ep),
+            TX_MFB_EOF_POS => gen_mfb_eof_pos(ep),
+            TX_MFB_SRC_RDY => gen_mfb_src_rdy(ep),
+            TX_MFB_DST_RDY => gen_mfb_dst_rdy(ep)
+        );
 
-    -- Extract each region's channel field (target QID) from the generator's raw meta
-    -- ([channel(high QID_W bits) | length(low GEN_LENGTH_WIDTH bits)]).
-    gen_mfb_qid_extract_g : for r in 0 to DMA_MFB_REGIONS -1 generate
-        gen_mfb_qid((r+1)*QID_W -1 downto r*QID_W) <=
-                                                      gen_mfb_meta((r+1)*(QID_W + GEN_LENGTH_WIDTH) -1 downto (r+1)*(QID_W + GEN_LENGTH_WIDTH) - QID_W);
+        -- Extract each region's channel field (target QID) from the generator's raw meta
+        -- ([channel(high QID_W bits) | length(low GEN_LENGTH_WIDTH bits)]).
+        gen_mfb_qid_extract_g : for r in 0 to DMA_MFB_REGIONS -1 generate
+            gen_mfb_qid(ep)((r+1)*QID_W -1 downto r*QID_W) <= gen_mfb_meta(ep)((r+1)*(QID_W + GEN_LENGTH_WIDTH) -1 downto (r+1)*(QID_W + GEN_LENGTH_WIDTH) - QID_W);
+        end generate;
+
+        mfb_reconfigurator_i : entity work.MFB_RECONFIGURATOR
+        generic map (
+            RX_REGIONS            => DMA_MFB_REGIONS,
+            RX_REGION_SIZE        => DMA_MFB_REGION_SIZE*GEN_BLOCK_SPLIT,
+            RX_BLOCK_SIZE         => DMA_MFB_BLOCK_SIZE/GEN_BLOCK_SPLIT,
+            RX_ITEM_WIDTH         => DMA_MFB_ITEM_WIDTH,
+
+            TX_REGIONS            => DMA_MFB_REGIONS,
+            TX_REGION_SIZE        => DMA_MFB_REGION_SIZE,
+            TX_BLOCK_SIZE         => DMA_MFB_BLOCK_SIZE,
+            TX_ITEM_WIDTH         => DMA_MFB_ITEM_WIDTH,
+
+            META_WIDTH            => QID_W,
+            META_MODE             => 0,
+            FIFO_SIZE             => 32,
+            FRAMES_OVER_TX_BLOCK  => 1,
+            FRAMES_OVER_TX_REGION => 1,
+            DEVICE                => DEVICE
+        )
+        port map (
+            CLK        => DMA_CLK,
+            RESET      => core_rst,
+
+            RX_DATA    => (others => '0'),
+            RX_META    => gen_mfb_qid(ep),
+            RX_SOF     => gen_mfb_sof(ep),
+            RX_EOF     => gen_mfb_eof(ep),
+            RX_SOF_POS => gen_mfb_sof_pos(ep),
+            RX_EOF_POS => gen_mfb_eof_pos(ep),
+            RX_SRC_RDY => gen_mfb_src_rdy(ep),
+            RX_DST_RDY => gen_mfb_dst_rdy(ep),
+
+            TX_DATA    => open,
+            TX_META    => gen_nvme_wr_qid(ep),
+            TX_SOF     => gen_nvme_wr_sof(ep),
+            TX_EOF     => gen_nvme_wr_eof(ep),
+            TX_SOF_POS => gen_nvme_wr_sof_pos(ep),
+            TX_EOF_POS => gen_nvme_wr_eof_pos(ep),
+            TX_SRC_RDY => gen_nvme_wr_src_rdy(ep),
+            TX_DST_RDY => gen_nvme_wr_dst_rdy(ep)
+        );
+
+        gen_wr_qid_g : for r in 0 to DMA_MFB_REGIONS -1 generate
+            gen_nvme_wr_qid_mskd(ep)((r+1)*QID_W -1 downto r*QID_W) <= gen_wr_qid_f(ep, gen_nvme_wr_qid(ep)((r+1)*QID_W -1 downto r*QID_W));
+        end generate;
+
+        -- Registered stage on the reconfigurator's TX side. RX_DATA is tied off and TX_DATA left open
+        -- since this path carries framing and meta only, so synthesis trims the data registers.
+        -- "REG" registers the DST_RDY direction -- the tight timing path.
+        mfb_wr_pipe_i : entity work.MFB_PIPE
+        generic map (
+            REGIONS     => DMA_MFB_REGIONS,
+            REGION_SIZE => DMA_MFB_REGION_SIZE,
+            BLOCK_SIZE  => DMA_MFB_BLOCK_SIZE,
+            ITEM_WIDTH  => DMA_MFB_ITEM_WIDTH,
+            META_WIDTH  => SQE_LBA_PTR_W + QID_W,
+            FAKE_PIPE   => false,
+            USE_DST_RDY => true,
+            PIPE_TYPE   => "REG",
+            DEVICE      => DEVICE
+        )
+        port map (
+            CLK        => DMA_CLK,
+            RESET      => core_rst,
+
+            RX_DATA    => (others => '0'),
+            RX_META    => gen_wr_meta_full(ep),
+            RX_SOF_POS => gen_nvme_wr_sof_pos(ep),
+            RX_EOF_POS => gen_nvme_wr_eof_pos(ep),
+            RX_SOF     => gen_nvme_wr_sof(ep),
+            RX_EOF     => gen_nvme_wr_eof(ep),
+            RX_SRC_RDY => gen_nvme_wr_src_rdy(ep),
+            RX_DST_RDY => gen_nvme_wr_dst_rdy(ep),
+
+            TX_DATA    => open,
+            TX_META    => pip_wr_meta(ep),
+            TX_SOF_POS => pip_nvme_wr_sof_pos(ep),
+            TX_EOF_POS => pip_nvme_wr_eof_pos(ep),
+            TX_SOF     => pip_nvme_wr_sof(ep),
+            TX_EOF     => pip_nvme_wr_eof(ep),
+            TX_SRC_RDY => pip_nvme_wr_src_rdy(ep),
+            TX_DST_RDY => pip_nvme_wr_dst_rdy(ep)
+        );
     end generate;
-
-    mfb_reconfigurator_i : entity work.MFB_RECONFIGURATOR
-    generic map (
-        RX_REGIONS            => DMA_MFB_REGIONS,
-        RX_REGION_SIZE        => DMA_MFB_REGION_SIZE*GEN_BLOCK_SPLIT,
-        RX_BLOCK_SIZE         => DMA_MFB_BLOCK_SIZE/GEN_BLOCK_SPLIT,
-        RX_ITEM_WIDTH         => DMA_MFB_ITEM_WIDTH,
-
-        TX_REGIONS            => DMA_MFB_REGIONS,
-        TX_REGION_SIZE        => DMA_MFB_REGION_SIZE,
-        TX_BLOCK_SIZE         => DMA_MFB_BLOCK_SIZE,
-        TX_ITEM_WIDTH         => DMA_MFB_ITEM_WIDTH,
-
-        META_WIDTH            => QID_W,
-        META_MODE             => 0,
-        FIFO_SIZE             => 32,
-        FRAMES_OVER_TX_BLOCK  => 1,
-        FRAMES_OVER_TX_REGION => 1,
-        DEVICE                => DEVICE
-    )
-    port map (
-        CLK        => DMA_CLK,
-        RESET      => core_rst,
-
-        RX_DATA    => (others => '0'),
-        RX_META    => gen_mfb_qid,
-        RX_SOF     => gen_mfb_sof,
-        RX_EOF     => gen_mfb_eof,
-        RX_SOF_POS => gen_mfb_sof_pos,
-        RX_EOF_POS => gen_mfb_eof_pos,
-        RX_SRC_RDY => gen_mfb_src_rdy,
-        RX_DST_RDY => gen_mfb_dst_rdy,
-
-        TX_DATA    => open,
-        TX_META    => gen_nvme_wr_qid,
-        TX_SOF     => gen_nvme_wr_sof,
-        TX_EOF     => gen_nvme_wr_eof,
-        TX_SOF_POS => gen_nvme_wr_sof_pos,
-        TX_EOF_POS => gen_nvme_wr_eof_pos,
-        TX_SRC_RDY => gen_nvme_wr_src_rdy,
-        TX_DST_RDY => gen_nvme_wr_dst_rdy
-    );
-
-    -- Forced to 0 at NUM_QUEUES = 1, whatever the generator's unconfigured channel default.
-    gen_nvme_wr_qid_mskd <= (others => '0') when (NUM_QUEUES = 1) else gen_nvme_wr_qid;
-
-    -- Registered stage on the reconfigurator's TX side. RX_DATA is tied off and TX_DATA left open
-    -- since this path carries framing and meta only, so synthesis trims the data registers.
-    -- "REG" registers the DST_RDY direction -- the tight timing path.
-    mfb_wr_pipe_i : entity work.MFB_PIPE
-    generic map (
-        REGIONS     => DMA_MFB_REGIONS,
-        REGION_SIZE => DMA_MFB_REGION_SIZE,
-        BLOCK_SIZE  => DMA_MFB_BLOCK_SIZE,
-        ITEM_WIDTH  => DMA_MFB_ITEM_WIDTH,
-        META_WIDTH  => SQE_LBA_PTR_W + QID_W,
-        FAKE_PIPE   => false,
-        USE_DST_RDY => true,
-        PIPE_TYPE   => "REG",
-        DEVICE      => DEVICE
-    )
-    port map (
-        CLK        => DMA_CLK,
-        RESET      => core_rst,
-
-        RX_DATA    => (others => '0'),
-        RX_META    => gen_wr_meta_full,
-        RX_SOF_POS => gen_nvme_wr_sof_pos,
-        RX_EOF_POS => gen_nvme_wr_eof_pos,
-        RX_SOF     => gen_nvme_wr_sof,
-        RX_EOF     => gen_nvme_wr_eof,
-        RX_SRC_RDY => gen_nvme_wr_src_rdy,
-        RX_DST_RDY => gen_nvme_wr_dst_rdy,
-
-        TX_DATA    => open,
-        TX_META    => pip_wr_meta,
-        TX_SOF_POS => pip_nvme_wr_sof_pos,
-        TX_EOF_POS => pip_nvme_wr_eof_pos,
-        TX_SOF     => pip_nvme_wr_sof,
-        TX_EOF     => pip_nvme_wr_eof,
-        TX_SRC_RDY => pip_nvme_wr_src_rdy,
-        TX_DST_RDY => pip_nvme_wr_dst_rdy
-    );
 
     -- ---- Latency measurement -- WARNING: presumes NVMe storage >= 512 GiB (sizes ADDR_CNTR_WIDTH) ----
     data_logger_i : entity work.DATA_LOGGER
@@ -1587,7 +1643,7 @@ begin
         lfsr_cand(i) <= rand_slot_r(i);
     end generate;
 
-    -- M^64 and M^128 take 4..9 state bits per output bit, at most two LUT levels.
+    -- M^64 to M^192 take 4..13 state bits per output bit, at most two LUT levels.
     lfsr_leap_cand_g : for j in 1 to RAND_SLOTS generate
         lfsr_cand(RAND_SLOTS -1 + j) <= lfsr_apply_f(LFSR_LEAPS(j), rand_slot_r(RAND_SLOTS -1));
     end generate;
@@ -1603,9 +1659,9 @@ begin
         if (rd_req_accepted_s = '1') then
             adv_v := 1;
         end if;
-        for r in 0 to DMA_MFB_REGIONS -1 loop
-            if (gen_nvme_wr_accept(r) = '1') then
-                adv_v := r + 2;
+        for w in 0 to WR_SLOTS -1 loop
+            if (gen_nvme_wr_accept(w) = '1') then
+                adv_v := w + 2;
             end if;
         end loop;
         if (seq_en = '0') then
@@ -1631,15 +1687,17 @@ begin
     -- A write frame takes its LBA from tst_addr_q when mfb_wr_pipe_i latches gen_wr_meta_full, so
     -- the address must advance on THAT handshake: the pipe holds two beats, and advancing at its
     -- TX side would admit a later frame on the stale address.
-    wr_accept_g : for r in 0 to DMA_MFB_REGIONS -1 generate
-        gen_nvme_wr_accept(r) <= gen_nvme_wr_sof(r) and gen_nvme_wr_src_rdy and gen_nvme_wr_dst_rdy;
-    end generate;
+    wr_accept_g : for ep in 0 to PCIE_ENDPOINTS-1 generate
+        wr_accept_r_g : for r in 0 to DMA_MFB_REGIONS -1 generate
+            gen_nvme_wr_accept(ep*DMA_MFB_REGIONS + r) <= gen_nvme_wr_sof(ep)(r) and gen_nvme_wr_src_rdy(ep) and gen_nvme_wr_dst_rdy(ep);
+        end generate;
 
-    -- MFB_GENERATOR_MI32 publishes frame length only via meta ([channel|length], same register
-    -- every region), in bytes; software sets it to (lba_num+1)*512, so length/512 is a 1-based
-    -- LBA count, rounded up so a sub-sector frame still claims one LBA.
-    wr_frame_lba_cnt <= resize(shift_right(resize(unsigned(gen_mfb_meta(GEN_LENGTH_WIDTH -1 downto 0)), GEN_LENGTH_WIDTH + 1)
-                                           + (SECT_SIZE_B -1), log2(SECT_SIZE_B)), WR_LBA_CNT_W);
+        -- MFB_GENERATOR_MI32 publishes frame length only via meta ([channel|length], same register
+        -- every region), in bytes; software sets it to (lba_num+1)*512, so length/512 is a 1-based
+        -- LBA count, rounded up so a sub-sector frame still claims one LBA.
+        wr_frame_lba_cnt(ep) <= resize(shift_right(resize(unsigned(gen_mfb_meta(ep)(GEN_LENGTH_WIDTH -1 downto 0)), GEN_LENGTH_WIDTH + 1)
+                                                   + (SECT_SIZE_B -1), log2(SECT_SIZE_B)), WR_LBA_CNT_W);
+    end generate;
 
     -- Next cycle's 0-based lba_num plus one, built from the MI writes that update both of its
     -- sources, so seq_ofs_r holds the advance of exactly the read it is offered with.
@@ -1672,16 +1730,18 @@ begin
         variable ofs_v : unsigned(SEQ_DELTA_W -1 downto 0);
     begin
         if (rising_edge(DMA_CLK)) then
-            for c in 0 to SEQ_CANDS -1 loop
-                ofs_v := (others => '0');
-                for k in 1 to c/2 loop
-                    ofs_v := ofs_v + resize(wr_frame_lba_cnt, SEQ_DELTA_W);
+            for ep in 0 to PCIE_ENDPOINTS-1 loop
+                for c in 0 to SEQ_CANDS -1 loop
+                    ofs_v := (others => '0');
+                    for k in 1 to c/2 loop
+                        ofs_v := ofs_v + resize(wr_frame_lba_cnt(ep), SEQ_DELTA_W);
+                    end loop;
+                    if (c mod 2 = 1) then
+                        ofs_v := ofs_v + resize(rd_lba_inc_nxt, SEQ_DELTA_W);
+                    end if;
+                    seq_ofs_r(ep)(c)      <= ofs_v;
+                    seq_ofs_fold_r(ep)(c) <= resize(ofs_v, ADDR_CNTR_WIDTH + 1) - resize(TST_LBA_COUNT, ADDR_CNTR_WIDTH + 1);
                 end loop;
-                if (c mod 2 = 1) then
-                    ofs_v := ofs_v + resize(rd_lba_inc_nxt, SEQ_DELTA_W);
-                end if;
-                seq_ofs_r(c)      <= ofs_v;
-                seq_ofs_fold_r(c) <= resize(ofs_v, ADDR_CNTR_WIDTH + 1) - resize(TST_LBA_COUNT, ADDR_CNTR_WIDTH + 1);
             end loop;
         end if;
     end process;
@@ -1692,12 +1752,14 @@ begin
     -- Fold at the namespace end: a sum wrapping ADDR_CNTR_WIDTH is below TST_LBA_COUNT, otherwise
     -- the sign of the parallel sum with -TST_LBA_COUNT is the >= compare, so each is one carry chain.
     seq_cand_g : for q in 0 to NUM_QUEUES -1 generate
+        constant EP : natural := queue_ep_f(q, NUM_QUEUES, PCIE_ENDPOINTS);
+    begin
         seq_cand_c_g : for c in 0 to SEQ_CANDS -1 generate
             signal sum_s  : unsigned(ADDR_CNTR_WIDTH downto 0);
             signal fold_s : unsigned(ADDR_CNTR_WIDTH downto 0);
         begin
-            sum_s  <= resize(seq_addr_cntr(q), ADDR_CNTR_WIDTH + 1) + resize(seq_ofs_r(c), ADDR_CNTR_WIDTH + 1);
-            fold_s <= resize(seq_addr_cntr(q), ADDR_CNTR_WIDTH + 1) + seq_ofs_fold_r(c);
+            sum_s  <= resize(seq_addr_cntr(q), ADDR_CNTR_WIDTH + 1) + resize(seq_ofs_r(EP)(c), ADDR_CNTR_WIDTH + 1);
+            fold_s <= resize(seq_addr_cntr(q), ADDR_CNTR_WIDTH + 1) + seq_ofs_fold_r(EP)(c);
 
             seq_cand(q)(c) <= resize(unsigned(nvme_rd_req_lba_ptr_reg), ADDR_CNTR_WIDTH) when (seq_load = '1') else
                               seq_up(q) when (c = 0 and seq_align_pend(q) = '1') else
@@ -1748,12 +1810,14 @@ begin
     -- every frame between two reads carries one LBA, and an SSD serialises write-after-write.
     seq_sel_p : process (all)
         variable wr_cnt_v : natural range 0 to DMA_MFB_REGIONS;
+        variable ep_v     : natural range 0 to PCIE_ENDPOINTS-1;
     begin
         for q in 0 to NUM_QUEUES -1 loop
             wr_cnt_v := 0;
+            ep_v     := queue_ep_f(q, NUM_QUEUES, PCIE_ENDPOINTS);
             for r in 0 to DMA_MFB_REGIONS -1 loop
-                if (gen_nvme_wr_accept(r) = '1'
-                    and seq_idx_f(unsigned(gen_nvme_wr_qid_mskd((r+1)*QID_W -1 downto r*QID_W))) = q) then
+                if (gen_nvme_wr_accept(ep_v*DMA_MFB_REGIONS + r) = '1'
+                    and seq_idx_f(unsigned(gen_nvme_wr_qid_mskd(ep_v)((r+1)*QID_W -1 downto r*QID_W))) = q) then
                     wr_cnt_v := wr_cnt_v + 1;
                 end if;
             end loop;
@@ -1851,6 +1915,11 @@ begin
     --      assert always ((core_rst or data_logger_rst) = '0' -> (lat_meas_mode = '0' or unsigned(lat_meas_fifo_items) <= 1))
     --      report "USER_CORE: more than one operation outstanding during a latency measurement -- the meter pairs positionally and would report a wrong latency";
 
+    -- Two frames starting in one cycle would be one start event with two completions.
+    -- psl LAT_MEAS_ONE_WRITE_START :
+    --      assert always (core_rst = '0' -> (lat_meas_mode = '0' or countones(lat_wr_start_s) <= 1))
+    --      report "USER_CORE: two endpoints started a write in the same cycle during a latency measurement";
+
     -- The gate must never be the reason a NON-measurement run stalls.
     -- psl LAT_MEAS_GATE_IDLE_WHEN_OFF :
     --      assert always (core_rst = '0' -> (lat_meas_mode = '1' or lat_meas_issue_ok = '1'))
@@ -1860,21 +1929,21 @@ begin
 
     -- The write gate must never withhold mid-frame: that would stall a partially transferred frame.
     -- psl LAT_MEAS_WR_GATE_NOT_MIDFRAME :
-    --      assert always (core_rst = '0' -> (lat_wr_in_frame_r = '0' or lat_wr_issue_ok = '1'))
+    --      assert always (core_rst = '0' -> (or (lat_wr_in_frame_r and not lat_wr_issue_ok)) = '0')
     --      report "USER_CORE: the latency write gate withheld SRC_RDY mid-frame";
 
     -- psl LAT_MEAS_WR_GATE_IDLE_WHEN_OFF :
-    --      assert always (core_rst = '0' -> (lat_meas_mode = '1' or lat_wr_issue_ok = '1'))
+    --      assert always (core_rst = '0' -> (lat_meas_mode = '1' or (and lat_wr_issue_ok) = '1'))
     --      report "USER_CORE: the latency write gate engaged outside latency mode";
 
-    -- psl LAT_MEAS_COVER_WR_GATED : cover {lat_wr_issue_ok = '0'};
+    -- psl LAT_MEAS_COVER_WR_GATED : cover {(and lat_wr_issue_ok) = '0'};
 
     -- =============================================================================================
     -- Line-rate read-data checker (DATA_CHECK)
     -- =============================================================================================
     no_data_check_g : if (not DATA_CHECK) generate
         dc_pat_wr_en   <= '0';
-        dc_wr_pat_data <= (others => '0');
+        dc_wr_pat_data <= (others => (others => '0'));
         dc_addr_mask   <= (others => '1');
         dc_mi_drd      <= X"CAFEBABE";
     end generate;
@@ -1978,13 +2047,6 @@ begin
         signal dc_cnt_mux_r : unsigned(DC_CNT_W -1 downto 0);
         signal dc_cnt_snap  : unsigned(DC_CNT_W -1 downto 0);
         signal dc_status    : std_logic_vector(31 downto 0);
-
-        -- Pattern-mode write payload
-        signal dc_wr_meta_qid : std_logic_vector(QID_W -1 downto 0);
-        signal dc_wr_meta_lba : unsigned(DC_LBA_W -1 downto 0);
-        signal dc_wr_qid_r    : std_logic_vector(QID_W -1 downto 0);
-        signal dc_wr_sec_r    : unsigned(DC_LBA_W -1 downto 0);
-        signal dc_wr_bis_r    : unsigned(2 downto 0);
 
         -- DMA end: the accepted read, held until the CID naming it, and both event chains
         signal dc_acc_r     : std_logic;
@@ -2137,28 +2199,36 @@ begin
         -- Pattern-mode writes: a frame's first beat takes its sector from the meta it carries, every
         -- later beat from registers advanced on the write handshake.
         -- -----------------------------------------------------------------------------------------
-        dc_wr_meta_qid <= pip_wr_meta(SQE_LBA_PTR_W + QID_W -1 downto SQE_LBA_PTR_W);
-        dc_wr_meta_lba <= unsigned(pip_wr_meta(DC_LBA_W -1 downto 0));
-        dc_wr_pat_data <= dc_pat_beat_f(dc_wr_meta_qid, dc_wr_meta_lba, "000") when (pip_nvme_wr_sof(0) = '1') else
-                          dc_pat_beat_f(dc_wr_qid_r, dc_wr_sec_r, dc_wr_bis_r);
-
-        dc_wr_pat_p : process (DMA_CLK)
+        dc_wr_pat_g : for ep in 0 to PCIE_ENDPOINTS-1 generate
+            signal dc_wr_meta_qid : std_logic_vector(QID_W -1 downto 0);
+            signal dc_wr_meta_lba : unsigned(DC_LBA_W -1 downto 0);
+            signal dc_wr_qid_r    : std_logic_vector(QID_W -1 downto 0);
+            signal dc_wr_sec_r    : unsigned(DC_LBA_W -1 downto 0);
+            signal dc_wr_bis_r    : unsigned(2 downto 0);
         begin
-            if rising_edge(DMA_CLK) then
-                if (core_wr_mfb_src_rdy = '1' and core_wr_mfb_dst_rdy = '1' and integ_en = '0') then
-                    if (pip_nvme_wr_sof(0) = '1') then
-                        dc_wr_qid_r <= dc_wr_meta_qid;
-                        dc_wr_sec_r <= dc_wr_meta_lba;
-                        dc_wr_bis_r <= "001";
-                    else
-                        dc_wr_bis_r <= dc_wr_bis_r + 1;
-                        if (dc_wr_bis_r = "111") then
-                            dc_wr_sec_r <= dc_wr_sec_r + 1;
+            dc_wr_meta_qid     <= pip_wr_meta(ep)(SQE_LBA_PTR_W + QID_W -1 downto SQE_LBA_PTR_W);
+            dc_wr_meta_lba     <= unsigned(pip_wr_meta(ep)(DC_LBA_W -1 downto 0));
+            dc_wr_pat_data(ep) <= dc_pat_beat_f(dc_wr_meta_qid, dc_wr_meta_lba, "000") when (pip_nvme_wr_sof(ep)(0) = '1') else
+                                  dc_pat_beat_f(dc_wr_qid_r, dc_wr_sec_r, dc_wr_bis_r);
+
+            dc_wr_pat_p : process (DMA_CLK)
+            begin
+                if rising_edge(DMA_CLK) then
+                    if (core_wr_mfb_src_rdy(ep) = '1' and core_wr_mfb_dst_rdy(ep) = '1' and integ_en = '0') then
+                        if (pip_nvme_wr_sof(ep)(0) = '1') then
+                            dc_wr_qid_r <= dc_wr_meta_qid;
+                            dc_wr_sec_r <= dc_wr_meta_lba;
+                            dc_wr_bis_r <= "001";
+                        else
+                            dc_wr_bis_r <= dc_wr_bis_r + 1;
+                            if (dc_wr_bis_r = "111") then
+                                dc_wr_sec_r <= dc_wr_sec_r + 1;
+                            end if;
                         end if;
                     end if;
                 end if;
-            end if;
-        end process;
+            end process;
+        end generate;
 
         -- -----------------------------------------------------------------------------------------
         -- DMA end: the pipe reorders queues, so a CID pairs with the request the DMA accepted. It
@@ -3005,6 +3075,7 @@ begin
     generic map (
         NUM_QUEUES      => NUM_QUEUES,
         PCIE_ENDPOINTS  => PCIE_ENDPOINTS,
+        WR_STREAMS      => PCIE_ENDPOINTS,
         LBA_PTR_W       => SQE_LBA_PTR_W,
         MFB_REGION_SIZE => DMA_MFB_REGION_SIZE,
         MFB_BLOCK_SIZE  => DMA_MFB_BLOCK_SIZE,

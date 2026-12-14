@@ -20,6 +20,9 @@ entity USER_CORE_IF_PIPE is
         -- Read-data streams carried, one per PCIe endpoint of the DMA: each endpoint drains its
         -- own queues on its own bus, so each gets its own pipeline rather than sharing one.
         PCIE_ENDPOINTS  : natural := 1;
+        -- Write streams of the engine: one per endpoint, or a single one whose frames go to the
+        -- endpoint serving the queue in their META.
+        WR_STREAMS      : natural := 1;
         LBA_PTR_W       : natural := 64;
         MFB_REGION_SIZE : natural := 8;
         MFB_BLOCK_SIZE  : natural := 8;
@@ -66,14 +69,14 @@ entity USER_CORE_IF_PIPE is
         ENG_RD_MFB_SRC_RDY : out std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
         ENG_RD_MFB_DST_RDY : in  std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
 
-        ENG_WR_MFB_DATA    : in  std_logic_vector(MFB_REGION_SIZE*MFB_BLOCK_SIZE*MFB_ITEM_WIDTH-1 downto 0);
-        ENG_WR_MFB_META    : in  std_logic_vector(max(1, log2(NUM_QUEUES)) + LBA_PTR_W -1 downto 0);
-        ENG_WR_MFB_SOF     : in  std_logic_vector(0 downto 0);
-        ENG_WR_MFB_EOF     : in  std_logic_vector(0 downto 0);
-        ENG_WR_MFB_SOF_POS : in  std_logic_vector(max(1, log2(MFB_REGION_SIZE))-1 downto 0);
-        ENG_WR_MFB_EOF_POS : in  std_logic_vector(log2(MFB_REGION_SIZE*MFB_BLOCK_SIZE)-1 downto 0);
-        ENG_WR_MFB_SRC_RDY : in  std_logic;
-        ENG_WR_MFB_DST_RDY : out std_logic;
+        ENG_WR_MFB_DATA    : in  slv_array_t(WR_STREAMS-1 downto 0)(MFB_REGION_SIZE*MFB_BLOCK_SIZE*MFB_ITEM_WIDTH-1 downto 0);
+        ENG_WR_MFB_META    : in  slv_array_t(WR_STREAMS-1 downto 0)(max(1, log2(NUM_QUEUES)) + LBA_PTR_W -1 downto 0);
+        ENG_WR_MFB_SOF     : in  slv_array_t(WR_STREAMS-1 downto 0)(0 downto 0);
+        ENG_WR_MFB_EOF     : in  slv_array_t(WR_STREAMS-1 downto 0)(0 downto 0);
+        ENG_WR_MFB_SOF_POS : in  slv_array_t(WR_STREAMS-1 downto 0)(max(1, log2(MFB_REGION_SIZE))-1 downto 0);
+        ENG_WR_MFB_EOF_POS : in  slv_array_t(WR_STREAMS-1 downto 0)(log2(MFB_REGION_SIZE*MFB_BLOCK_SIZE)-1 downto 0);
+        ENG_WR_MFB_SRC_RDY : in  std_logic_vector(WR_STREAMS-1 downto 0);
+        ENG_WR_MFB_DST_RDY : out std_logic_vector(WR_STREAMS-1 downto 0);
 
         -- =====================================================================
         -- DMA side
@@ -105,14 +108,14 @@ entity USER_CORE_IF_PIPE is
         DMA_RD_MFB_SRC_RDY : in  std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
         DMA_RD_MFB_DST_RDY : out std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
 
-        DMA_WR_MFB_DATA    : out std_logic_vector(MFB_REGION_SIZE*MFB_BLOCK_SIZE*MFB_ITEM_WIDTH-1 downto 0);
-        DMA_WR_MFB_META    : out std_logic_vector(max(1, log2(NUM_QUEUES)) + LBA_PTR_W -1 downto 0);
-        DMA_WR_MFB_SOF     : out std_logic_vector(0 downto 0);
-        DMA_WR_MFB_EOF     : out std_logic_vector(0 downto 0);
-        DMA_WR_MFB_SOF_POS : out std_logic_vector(max(1, log2(MFB_REGION_SIZE))-1 downto 0);
-        DMA_WR_MFB_EOF_POS : out std_logic_vector(log2(MFB_REGION_SIZE*MFB_BLOCK_SIZE)-1 downto 0);
-        DMA_WR_MFB_SRC_RDY : out std_logic;
-        DMA_WR_MFB_DST_RDY : in  std_logic
+        DMA_WR_MFB_DATA    : out slv_array_t(PCIE_ENDPOINTS-1 downto 0)(MFB_REGION_SIZE*MFB_BLOCK_SIZE*MFB_ITEM_WIDTH-1 downto 0);
+        DMA_WR_MFB_META    : out slv_array_t(PCIE_ENDPOINTS-1 downto 0)(max(1, log2(NUM_QUEUES)) + LBA_PTR_W -1 downto 0);
+        DMA_WR_MFB_SOF     : out slv_array_t(PCIE_ENDPOINTS-1 downto 0)(0 downto 0);
+        DMA_WR_MFB_EOF     : out slv_array_t(PCIE_ENDPOINTS-1 downto 0)(0 downto 0);
+        DMA_WR_MFB_SOF_POS : out slv_array_t(PCIE_ENDPOINTS-1 downto 0)(max(1, log2(MFB_REGION_SIZE))-1 downto 0);
+        DMA_WR_MFB_EOF_POS : out slv_array_t(PCIE_ENDPOINTS-1 downto 0)(log2(MFB_REGION_SIZE*MFB_BLOCK_SIZE)-1 downto 0);
+        DMA_WR_MFB_SRC_RDY : out std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
+        DMA_WR_MFB_DST_RDY : in  std_logic_vector(PCIE_ENDPOINTS-1 downto 0)
     );
 end entity;
 
@@ -190,14 +193,15 @@ architecture FULL of USER_CORE_IF_PIPE is
     type mfb_rdy_t is array (0 to STAGES) of std_logic;
     type rd_meta_t is array (0 to STAGES) of std_logic_vector(RD_META_W-1 downto 0);
 
-    signal wr_data    : mfb_data_t;
-    signal wr_meta    : mfb_meta_t;
-    signal wr_sof     : mfb_bit_t;
-    signal wr_eof     : mfb_bit_t;
-    signal wr_sof_pos : mfb_pos_t;
-    signal wr_eof_pos : mfb_eos_t;
-    signal wr_src_rdy : mfb_rdy_t;
-    signal wr_dst_rdy : mfb_rdy_t;
+    -- The write streams at the DMA end of their pipelines.
+    signal wr_end_data    : slv_array_t(WR_STREAMS-1 downto 0)(MFB_DATA_W-1 downto 0);
+    signal wr_end_meta    : slv_array_t(WR_STREAMS-1 downto 0)(WR_META_W-1 downto 0);
+    signal wr_end_sof     : slv_array_t(WR_STREAMS-1 downto 0)(0 downto 0);
+    signal wr_end_eof     : slv_array_t(WR_STREAMS-1 downto 0)(0 downto 0);
+    signal wr_end_sof_pos : slv_array_t(WR_STREAMS-1 downto 0)(SOF_POS_W-1 downto 0);
+    signal wr_end_eof_pos : slv_array_t(WR_STREAMS-1 downto 0)(EOF_POS_W-1 downto 0);
+    signal wr_end_src_rdy : std_logic_vector(WR_STREAMS-1 downto 0);
+    signal wr_end_dst_rdy : std_logic_vector(WR_STREAMS-1 downto 0);
 
     -- The first write stage takes the engine's SRC_RDY, gated by its latency interlock. A shift
     -- register stage turns that into the clock enable of every data bit; a register stage does not.
@@ -515,57 +519,126 @@ begin
     -- Write data, engine to DMA
     -- =========================================================================
 
-    wr_data(0)         <= ENG_WR_MFB_DATA;
-    wr_meta(0)         <= ENG_WR_MFB_META;
-    wr_sof(0)          <= ENG_WR_MFB_SOF;
-    wr_eof(0)          <= ENG_WR_MFB_EOF;
-    wr_sof_pos(0)      <= ENG_WR_MFB_SOF_POS;
-    wr_eof_pos(0)      <= ENG_WR_MFB_EOF_POS;
-    wr_src_rdy(0)      <= ENG_WR_MFB_SRC_RDY;
-    ENG_WR_MFB_DST_RDY <= wr_dst_rdy(0);
+    wr_st_g : for st in 0 to WR_STREAMS-1 generate
+        signal wr_data    : mfb_data_t;
+        signal wr_meta    : mfb_meta_t;
+        signal wr_sof     : mfb_bit_t;
+        signal wr_eof     : mfb_bit_t;
+        signal wr_sof_pos : mfb_pos_t;
+        signal wr_eof_pos : mfb_eos_t;
+        signal wr_src_rdy : mfb_rdy_t;
+        signal wr_dst_rdy : mfb_rdy_t;
+    begin
+        wr_data(0)             <= ENG_WR_MFB_DATA(st);
+        wr_meta(0)             <= ENG_WR_MFB_META(st);
+        wr_sof(0)              <= ENG_WR_MFB_SOF(st);
+        wr_eof(0)              <= ENG_WR_MFB_EOF(st);
+        wr_sof_pos(0)          <= ENG_WR_MFB_SOF_POS(st);
+        wr_eof_pos(0)          <= ENG_WR_MFB_EOF_POS(st);
+        wr_src_rdy(0)          <= ENG_WR_MFB_SRC_RDY(st);
+        ENG_WR_MFB_DST_RDY(st) <= wr_dst_rdy(0);
 
-    wr_pipe_g : for s in 1 to STAGES generate
-        wr_pipe_i : entity work.MFB_PIPE
-        generic map (
-            REGIONS     => 1,
-            REGION_SIZE => MFB_REGION_SIZE,
-            BLOCK_SIZE  => MFB_BLOCK_SIZE,
-            ITEM_WIDTH  => MFB_ITEM_WIDTH,
-            META_WIDTH  => WR_META_W,
-            FAKE_PIPE   => false,
-            USE_DST_RDY => true,
-            PIPE_TYPE   => wr_pipe_type_f(s),
-            DEVICE      => DEVICE
-        )
-        port map (
-            CLK        => CLK,
-            RESET      => rst_pl(STAGES-s+1),
-            RX_DATA    => wr_data(s-1),
-            RX_META    => wr_meta(s-1),
-            RX_SOF_POS => wr_sof_pos(s-1),
-            RX_EOF_POS => wr_eof_pos(s-1),
-            RX_SOF     => wr_sof(s-1),
-            RX_EOF     => wr_eof(s-1),
-            RX_SRC_RDY => wr_src_rdy(s-1),
-            RX_DST_RDY => wr_dst_rdy(s-1),
-            TX_DATA    => wr_data(s),
-            TX_META    => wr_meta(s),
-            TX_SOF_POS => wr_sof_pos(s),
-            TX_EOF_POS => wr_eof_pos(s),
-            TX_SOF     => wr_sof(s),
-            TX_EOF     => wr_eof(s),
-            TX_SRC_RDY => wr_src_rdy(s),
-            TX_DST_RDY => wr_dst_rdy(s)
-        );
+        wr_pipe_g : for s in 1 to STAGES generate
+            wr_pipe_i : entity work.MFB_PIPE
+            generic map (
+                REGIONS     => 1,
+                REGION_SIZE => MFB_REGION_SIZE,
+                BLOCK_SIZE  => MFB_BLOCK_SIZE,
+                ITEM_WIDTH  => MFB_ITEM_WIDTH,
+                META_WIDTH  => WR_META_W,
+                FAKE_PIPE   => false,
+                USE_DST_RDY => true,
+                PIPE_TYPE   => wr_pipe_type_f(s),
+                DEVICE      => DEVICE
+            )
+            port map (
+                CLK        => CLK,
+                RESET      => rst_pl(STAGES-s+1),
+                RX_DATA    => wr_data(s-1),
+                RX_META    => wr_meta(s-1),
+                RX_SOF_POS => wr_sof_pos(s-1),
+                RX_EOF_POS => wr_eof_pos(s-1),
+                RX_SOF     => wr_sof(s-1),
+                RX_EOF     => wr_eof(s-1),
+                RX_SRC_RDY => wr_src_rdy(s-1),
+                RX_DST_RDY => wr_dst_rdy(s-1),
+                TX_DATA    => wr_data(s),
+                TX_META    => wr_meta(s),
+                TX_SOF_POS => wr_sof_pos(s),
+                TX_EOF_POS => wr_eof_pos(s),
+                TX_SOF     => wr_sof(s),
+                TX_EOF     => wr_eof(s),
+                TX_SRC_RDY => wr_src_rdy(s),
+                TX_DST_RDY => wr_dst_rdy(s)
+            );
+        end generate;
+
+        wr_end_data(st)    <= wr_data(STAGES);
+        wr_end_meta(st)    <= wr_meta(STAGES);
+        wr_end_sof(st)     <= wr_sof(STAGES);
+        wr_end_eof(st)     <= wr_eof(STAGES);
+        wr_end_sof_pos(st) <= wr_sof_pos(STAGES);
+        wr_end_eof_pos(st) <= wr_eof_pos(STAGES);
+        wr_end_src_rdy(st) <= wr_src_rdy(STAGES);
+        wr_dst_rdy(STAGES) <= wr_end_dst_rdy(st);
     end generate;
 
-    DMA_WR_MFB_DATA    <= wr_data(STAGES);
-    DMA_WR_MFB_META    <= wr_meta(STAGES);
-    DMA_WR_MFB_SOF     <= wr_sof(STAGES);
-    DMA_WR_MFB_EOF     <= wr_eof(STAGES);
-    DMA_WR_MFB_SOF_POS <= wr_sof_pos(STAGES);
-    DMA_WR_MFB_EOF_POS <= wr_eof_pos(STAGES);
-    DMA_WR_MFB_SRC_RDY <= wr_src_rdy(STAGES);
-    wr_dst_rdy(STAGES) <= DMA_WR_MFB_DST_RDY;
+    wr_direct_g : if (WR_STREAMS = PCIE_ENDPOINTS) generate
+        DMA_WR_MFB_DATA    <= wr_end_data;
+        DMA_WR_MFB_META    <= wr_end_meta;
+        DMA_WR_MFB_SOF     <= wr_end_sof;
+        DMA_WR_MFB_EOF     <= wr_end_eof;
+        DMA_WR_MFB_SOF_POS <= wr_end_sof_pos;
+        DMA_WR_MFB_EOF_POS <= wr_end_eof_pos;
+        DMA_WR_MFB_SRC_RDY <= wr_end_src_rdy;
+        wr_end_dst_rdy     <= DMA_WR_MFB_DST_RDY;
+    end generate;
+
+    -- Each frame goes to the endpoint of its META's queue, taken at SOF and held to EOF. Only that
+    -- endpoint's DST_RDY paces it, and each endpoint drains its own frames, so the hold cannot deadlock.
+    wr_demux_g : if (WR_STREAMS /= PCIE_ENDPOINTS) generate
+        signal ep_sof  : natural range 0 to PCIE_ENDPOINTS-1;
+        signal ep_sel  : natural range 0 to PCIE_ENDPOINTS-1;
+        signal ep_r    : natural range 0 to PCIE_ENDPOINTS-1;
+        signal frame_r : std_logic;
+    begin
+        assert (WR_STREAMS = 1 and 2**QID_W = NUM_QUEUES)
+            report "USER_CORE_IF_PIPE: only a single write stream can be spread, and its META's queue field must name " &
+                   "exactly NUM_QUEUES queues, or a frame could name an endpoint that does not exist"
+            severity failure;
+
+        ep_sof <= work.iuventus_sizing_pkg.queue_ep_f(to_integer(unsigned(wr_end_meta(0)(WR_META_W-1 downto LBA_PTR_W))),
+                                                      NUM_QUEUES, PCIE_ENDPOINTS);
+        ep_sel <= ep_r when (frame_r = '1') else ep_sof;
+
+        ep_g : for ep in 0 to PCIE_ENDPOINTS-1 generate
+            DMA_WR_MFB_DATA(ep)    <= wr_end_data(0);
+            DMA_WR_MFB_META(ep)    <= wr_end_meta(0);
+            DMA_WR_MFB_SOF(ep)     <= wr_end_sof(0);
+            DMA_WR_MFB_EOF(ep)     <= wr_end_eof(0);
+            DMA_WR_MFB_SOF_POS(ep) <= wr_end_sof_pos(0);
+            DMA_WR_MFB_EOF_POS(ep) <= wr_end_eof_pos(0);
+            DMA_WR_MFB_SRC_RDY(ep) <= wr_end_src_rdy(0) when (ep_sel = ep) else '0';
+        end generate;
+
+        wr_end_dst_rdy(0) <= DMA_WR_MFB_DST_RDY(ep_sel);
+
+        frame_p : process (CLK) is
+        begin
+            if (rising_edge(CLK)) then
+                if (wr_end_src_rdy(0) = '1' and wr_end_dst_rdy(0) = '1') then
+                    if (wr_end_eof(0)(0) = '1') then
+                        frame_r <= '0';
+                    elsif (wr_end_sof(0)(0) = '1') then
+                        frame_r <= '1';
+                        ep_r    <= ep_sof;
+                    end if;
+                end if;
+                if (rst_pl(1) = '1') then
+                    frame_r <= '0';
+                end if;
+            end if;
+        end process;
+    end generate;
 
 end architecture;

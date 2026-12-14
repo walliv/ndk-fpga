@@ -77,14 +77,14 @@ entity FILE_SHELL is
         NVME_RD_MFB_SRC_RDY : in    std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
         NVME_RD_MFB_DST_RDY : out   std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
 
-        NVME_WR_MFB_DATA    : out   std_logic_vector(MFB_REGION_SIZE*MFB_BLOCK_SIZE*MFB_ITEM_WIDTH-1 downto 0);
-        NVME_WR_MFB_META    : out   std_logic_vector(64+max(1, log2(NUM_QUEUES))-1 downto 0);
-        NVME_WR_MFB_SOF     : out   std_logic_vector(0 downto 0);
-        NVME_WR_MFB_EOF     : out   std_logic_vector(0 downto 0);
-        NVME_WR_MFB_SOF_POS : out   std_logic_vector(max(1, log2(MFB_REGION_SIZE))-1 downto 0);
-        NVME_WR_MFB_EOF_POS : out   std_logic_vector(log2(MFB_REGION_SIZE*MFB_BLOCK_SIZE)-1 downto 0);
-        NVME_WR_MFB_SRC_RDY : out   std_logic;
-        NVME_WR_MFB_DST_RDY : in    std_logic;
+        NVME_WR_MFB_DATA    : out   slv_array_t(PCIE_ENDPOINTS-1 downto 0)(MFB_REGION_SIZE*MFB_BLOCK_SIZE*MFB_ITEM_WIDTH-1 downto 0);
+        NVME_WR_MFB_META    : out   slv_array_t(PCIE_ENDPOINTS-1 downto 0)(64+max(1, log2(NUM_QUEUES))-1 downto 0);
+        NVME_WR_MFB_SOF     : out   slv_array_t(PCIE_ENDPOINTS-1 downto 0)(0 downto 0);
+        NVME_WR_MFB_EOF     : out   slv_array_t(PCIE_ENDPOINTS-1 downto 0)(0 downto 0);
+        NVME_WR_MFB_SOF_POS : out   slv_array_t(PCIE_ENDPOINTS-1 downto 0)(max(1, log2(MFB_REGION_SIZE))-1 downto 0);
+        NVME_WR_MFB_EOF_POS : out   slv_array_t(PCIE_ENDPOINTS-1 downto 0)(log2(MFB_REGION_SIZE*MFB_BLOCK_SIZE)-1 downto 0);
+        NVME_WR_MFB_SRC_RDY : out   std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
+        NVME_WR_MFB_DST_RDY : in    std_logic_vector(PCIE_ENDPOINTS-1 downto 0);
 
         -- =========================================================================================
         -- HBM port, on DMA_CLK; HBM_READY already synchronised to it. HBM_RESET is the port's own
@@ -1031,6 +1031,7 @@ begin
     generic map (
         NUM_QUEUES      => NUM_QUEUES,
         PCIE_ENDPOINTS  => PCIE_ENDPOINTS,
+        WR_STREAMS      => 1,
         LBA_PTR_W       => 64,
         MFB_REGION_SIZE => MFB_REGION_SIZE,
         MFB_BLOCK_SIZE  => MFB_BLOCK_SIZE,
@@ -1068,14 +1069,14 @@ begin
         ENG_RD_MFB_SRC_RDY => eng_rd_mfb_src_rdy,
         ENG_RD_MFB_DST_RDY => eng_rd_mfb_dst_rdy,
 
-        ENG_WR_MFB_DATA    => eng_wr_mfb_data,
-        ENG_WR_MFB_META    => eng_wr_mfb_meta,
-        ENG_WR_MFB_SOF     => eng_wr_mfb_sof,
-        ENG_WR_MFB_EOF     => eng_wr_mfb_eof,
-        ENG_WR_MFB_SOF_POS => eng_wr_mfb_sof_pos(SOF_POS_W-1 downto 0),
-        ENG_WR_MFB_EOF_POS => eng_wr_mfb_eof_pos,
-        ENG_WR_MFB_SRC_RDY => eng_wr_mfb_src_rdy,
-        ENG_WR_MFB_DST_RDY => eng_wr_mfb_dst_rdy,
+        ENG_WR_MFB_DATA(0)    => eng_wr_mfb_data,
+        ENG_WR_MFB_META(0)    => eng_wr_mfb_meta,
+        ENG_WR_MFB_SOF(0)     => eng_wr_mfb_sof,
+        ENG_WR_MFB_EOF(0)     => eng_wr_mfb_eof,
+        ENG_WR_MFB_SOF_POS(0) => eng_wr_mfb_sof_pos(SOF_POS_W-1 downto 0),
+        ENG_WR_MFB_EOF_POS(0) => eng_wr_mfb_eof_pos,
+        ENG_WR_MFB_SRC_RDY(0) => eng_wr_mfb_src_rdy,
+        ENG_WR_MFB_DST_RDY(0) => eng_wr_mfb_dst_rdy,
 
         DMA_RD_REQ_LBA_PTR    => NVME_RD_REQ_LBA_PTR,
         DMA_RD_REQ_LBA_NUM    => NVME_RD_REQ_LBA_NUM,
